@@ -1,0 +1,6 @@
+{
+  "name": "FieldAtlas",
+  "description": "Personal mapping and GIS management workspace for rural field surveys, water access monitoring, photo records, import/export, Trash recovery, and safe backups.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

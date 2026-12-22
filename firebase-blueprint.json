@@ -1,0 +1,342 @@
+{
+  "entities": {
+    "MapRecord": {
+      "title": "MapRecord",
+      "description": "Legacy user-owned FieldAtlas map collection grouping survey locations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "projectTeam": { "type": "string", "maxLength": 120 },
+        "defaultCategoryId": { "type": "string", "maxLength": 80 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "description", "projectTeam", "defaultCategoryId", "deletedAt", "version", "createdAt", "updatedAt"]
+    },
+    "LocationRecord": {
+      "title": "LocationRecord",
+      "description": "A single WGS84 geographical pin with administrative area, monitoring status, photo metadata, and audit history.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mapId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "categoryId": { "type": "string", "maxLength": 80 },
+        "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "coordinateSource": {
+          "type": "string",
+          "enum": ["manual", "gps", "latlng_import", "google_maps_url", "google_my_maps", "kml", "kmz", "csv", "geojson"]
+        },
+        "accuracyMeters": { "type": "number" },
+        "verifiedAt": { "type": "string", "maxLength": 40 },
+        "village": { "type": "string", "maxLength": 120 },
+        "commune": { "type": "string", "maxLength": 120 },
+        "district": { "type": "string", "maxLength": 120 },
+        "province": { "type": "string", "maxLength": 120 },
+        "placeDescription": { "type": "string", "maxLength": 200 },
+        "status": {
+          "type": "string",
+          "enum": ["Unverified", "Verified", "Needs follow-up"]
+        },
+        "notes": { "type": "string", "maxLength": 2500 },
+        "surveyDate": { "type": "string", "maxLength": 32 },
+        "responsibleStaff": { "type": "string", "maxLength": 120 },
+        "photos": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "deletedWithMapId": { "type": "string", "maxLength": 128 },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "mapId", "ownerId", "name", "categoryId", "color", "lat", "lng", "coordinateSource", "status", "photos", "version", "createdAt", "updatedAt"]
+    },
+    "PhotoBlobRecord": {
+      "title": "PhotoBlobRecord",
+      "description": "Compressed JPEG image blob stored separately from compact location records.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "mapId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "locationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dataUrl": { "type": "string", "maxLength": 360000 },
+        "contentType": { "type": "string", "maxLength": 60 },
+        "sizeBytes": { "type": "integer" },
+        "caption": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "mapId", "locationId", "dataUrl", "contentType", "sizeBytes", "caption", "createdAt"]
+    },
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Per-user customizable pin categories and backup metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "categories": { "type": "array" },
+        "lastBackupAt": { "type": "string", "maxLength": 40 },
+        "driveFolderNote": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "categories", "driveFolderNote", "updatedAt"]
+    },
+    "SharedMap": {
+      "title": "SharedMap",
+      "description": "Read-only share snapshot metadata enabling view sharing with specific emails or signed-in link holders.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "sourceMapId": { "type": "string", "maxLength": 128 },
+        "mapName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "visibility": { "type": "string", "enum": ["restricted", "anyone_signed_in"] },
+        "viewerEmails": { "type": "array" },
+        "categories": { "type": "array" },
+        "pinCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "ownerName", "ownerEmail", "sourceMapId", "mapName", "description", "visibility", "viewerEmails", "categories", "pinCount", "createdAt", "updatedAt"]
+    },
+    "SharedPin": {
+      "title": "SharedPin",
+      "description": "Compact read-only pin snapshot inside a shared map subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "categoryId": { "type": "string", "maxLength": 80 },
+        "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "status": { "type": "string", "enum": ["Unverified", "Verified", "Needs follow-up"] },
+        "notes": { "type": "string", "maxLength": 2500 },
+        "village": { "type": "string", "maxLength": 120 },
+        "commune": { "type": "string", "maxLength": 120 },
+        "district": { "type": "string", "maxLength": 120 },
+        "province": { "type": "string", "maxLength": 120 },
+        "placeDescription": { "type": "string", "maxLength": 200 },
+        "surveyDate": { "type": "string", "maxLength": 32 },
+        "customFields": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "categoryId", "color", "lat", "lng", "status", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered platform user workspace metadata, login history counters, storage usage, and account status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 400 },
+        "role": { "type": "string", "enum": ["user", "super_admin"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "canEdit": { "type": "boolean" },
+        "storageBytes": { "type": "integer" },
+        "projectCount": { "type": "integer" },
+        "loginCount": { "type": "integer" },
+        "lastLoginAt": { "type": "string", "maxLength": 40 },
+        "privacyAcknowledgedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "role", "status", "canEdit", "storageBytes", "projectCount", "loginCount", "lastLoginAt", "privacyAcknowledgedAt", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Delegated super administrator entry managed exclusively by the platform owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "grantedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedByUid", "createdAt"]
+    },
+    "ProjectRecord": {
+      "title": "ProjectRecord",
+      "description": "Private-by-default multi-user mapping project with owner, editor/viewer ACL arrays, visibility, and lazy-loaded subcollections.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "projectTeam": { "type": "string", "maxLength": 120 },
+        "defaultCategoryId": { "type": "string", "maxLength": 80 },
+        "visibility": { "type": "string", "enum": ["private", "restricted", "anyone_signed_in"] },
+        "linkRole": { "type": "string", "enum": ["viewer", "editor"] },
+        "memberEmails": { "type": "array" },
+        "editorEmails": { "type": "array" },
+        "viewerEmails": { "type": "array" },
+        "categories": { "type": "array" },
+        "pinCount": { "type": "integer" },
+        "layerCount": { "type": "integer" },
+        "storageBytes": { "type": "integer" },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "ownerName", "ownerEmail", "name", "description", "projectTeam", "defaultCategoryId", "visibility", "linkRole", "memberEmails", "editorEmails", "viewerEmails", "categories", "pinCount", "layerCount", "storageBytes", "deletedAt", "version", "createdAt", "updatedAt"]
+    },
+    "ProjectExtensions": {
+      "title": "ProjectExtensions",
+      "description": "Lazy-loaded project layers, dynamic form schemas, drawn vector features, and audit trail.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "layers": { "type": "array" },
+        "featureLayerMap": { "type": "object" },
+        "featureCustomFields": { "type": "object" },
+        "featureIcons": { "type": "object" },
+        "formSchemas": { "type": "array" },
+        "formTemplates": { "type": "array" },
+        "vectorFeatures": { "type": "array" },
+        "history": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "layers", "featureLayerMap", "featureCustomFields", "featureIcons", "formSchemas", "formTemplates", "vectorFeatures", "history", "updatedAt"]
+    },
+    "ProjectBackupSnapshot": {
+      "title": "ProjectBackupSnapshot",
+      "description": "Recoverable project snapshot saved before deletion or on manual backup for owner or super admin restore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectName": { "type": "string", "maxLength": 160 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "reason": { "type": "string", "enum": ["manual", "before_delete", "auto_snapshot", "admin_snapshot"] },
+        "pinCount": { "type": "integer" },
+        "storageBytes": { "type": "integer" },
+        "payloadJson": { "type": "string", "maxLength": 700000 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "projectName", "ownerId", "ownerEmail", "reason", "pinCount", "storageBytes", "payloadJson", "createdByUid", "createdByEmail", "createdAt"]
+    },
+    "ActivityLogRecord": {
+      "title": "ActivityLogRecord",
+      "description": "Immutable activity record tracking logins, project mutations, sharing changes, uploads, and downloads.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "action": {
+          "type": "string",
+          "enum": ["login", "project_created", "project_updated", "project_duplicated", "project_deleted", "project_restored", "project_purged", "project_shared", "permission_changed", "access_revoked", "data_imported", "data_exported", "backup_created", "backup_restored", "admin_user_updated", "admin_project_restored", "admin_project_edited", "admin_backup_restored"]
+        },
+        "targetType": { "type": "string", "enum": ["user", "project", "data", "backup", "system"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 160 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 500 },
+        "isAdminAction": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorEmail", "actorName", "action", "targetType", "targetId", "targetName", "ownerUid", "details", "isAdminAction", "createdAt"]
+    },
+    "AdminAuditLogRecord": {
+      "title": "AdminAuditLogRecord",
+      "description": "Immutable audit trail recording every Super Administrator action on platform users, projects, or backups.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetType": { "type": "string", "enum": ["user", "project", "backup", "system"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "adminUid", "adminEmail", "action", "targetType", "targetId", "targetName", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/maps/{mapId}": {
+      "schema": { "$ref": "#/entities/MapRecord" },
+      "description": "Legacy private maps owned strictly by userId."
+    },
+    "/users/{userId}/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/LocationRecord" },
+      "description": "Legacy private GIS pin records owned strictly by userId."
+    },
+    "/users/{userId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/PhotoBlobRecord" },
+      "description": "Legacy compressed photo records owned strictly by userId."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "User workspace preferences and custom category definitions."
+    },
+    "/sharedMaps/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedMap" },
+      "description": "Legacy read-only map share metadata owned by ownerId and viewable by authorized users."
+    },
+    "/sharedMaps/{shareId}/pins/{pinId}": {
+      "schema": { "$ref": "#/entities/SharedPin" },
+      "description": "Legacy read-only snapshot pins belonging to a shared map."
+    },
+    "/userProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Platform user account metadata, status, login counters, and storage metrics."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authorized super administrator allowlist managed strictly by platform owner."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectRecord" },
+      "description": "Collaborative mapping projects private by default with owner, editor, and viewer permissions."
+    },
+    "/projects/{projectId}/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/LocationRecord" },
+      "description": "Lazy-loaded pins belonging to projectId."
+    },
+    "/projects/{projectId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/PhotoBlobRecord" },
+      "description": "Lazy-loaded compressed photo blobs belonging to projectId."
+    },
+    "/projects/{projectId}/extensions/{extId}": {
+      "schema": { "$ref": "#/entities/ProjectExtensions" },
+      "description": "Lazy-loaded project layers, dynamic schemas, vector shapes, and feature history."
+    },
+    "/projectBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/ProjectBackupSnapshot" },
+      "description": "Point-in-time project backup snapshots for recovery by owner or super admin."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLogRecord" },
+      "description": "Immutable activity log tracking user logins, project changes, sharing, imports, and exports."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLogRecord" },
+      "description": "Immutable audit log of all Super Administrator actions."
+    }
+  }
+}

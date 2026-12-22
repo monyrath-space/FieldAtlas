@@ -1,0 +1,829 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedUser() && (
+        (request.auth.token.email is string && request.auth.token.email.lower() == 'monyrathket@gmail.com')
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveUser() {
+      return isVerifiedUser() && (
+        isSuperAdmin()
+        || !exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid))
+        || get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.status == 'active'
+      );
+    }
+
+    function canUserAccountEdit() {
+      return isSuperAdmin()
+        || !exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid))
+        || get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.canEdit == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isValidNullableNumber(val, minVal, maxVal) {
+      return val == null || ((val is int || val is float) && val >= minVal && val <= maxVal);
+    }
+
+    function isValidEmailList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 160));
+    }
+
+    // ---------- LEGACY USER WORKSPACE VALIDATORS ----------
+    function isValidMap(data, userId, mapId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'description', 'projectTeam',
+        'defaultCategoryId', 'deletedAt', 'version', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'description', 'projectTeam',
+        'defaultCategoryId', 'deletedAt', 'version', 'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == mapId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == userId
+      && (isSuperAdmin() || data.ownerId == request.auth.uid)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+      && data.description is string && data.description.size() <= 1000
+      && data.projectTeam is string && data.projectTeam.size() <= 120
+      && data.defaultCategoryId is string && data.defaultCategoryId.size() >= 1 && data.defaultCategoryId.size() <= 80
+      && isValidNullableString(data.deletedAt, 40)
+      && data.version is int && data.version >= 1 && data.version <= 1000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidLocationShape(data, locationId) {
+      return data.keys().hasAll([
+        'id', 'mapId', 'ownerId', 'name', 'categoryId', 'color', 'lat', 'lng',
+        'coordinateSource', 'accuracyMeters', 'verifiedAt',
+        'village', 'commune', 'district', 'province', 'placeDescription',
+        'status', 'notes', 'surveyDate', 'responsibleStaff', 'photos',
+        'createdBy', 'updatedBy', 'deletedAt', 'deletedWithMapId', 'version',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'mapId', 'ownerId', 'name', 'categoryId', 'color', 'lat', 'lng',
+        'coordinateSource', 'accuracyMeters', 'verifiedAt',
+        'village', 'commune', 'district', 'province', 'placeDescription',
+        'status', 'notes', 'surveyDate', 'responsibleStaff', 'photos',
+        'createdBy', 'updatedBy', 'deletedAt', 'deletedWithMapId', 'version',
+        'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == locationId && isValidId(data.id)
+      && data.mapId is string && isValidId(data.mapId)
+      && data.ownerId is string && isValidId(data.ownerId)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+      && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 80
+      && data.color is string && data.color.matches('^#[0-9A-Fa-f]{6}$')
+      && (data.lat is int || data.lat is float) && data.lat >= -90 && data.lat <= 90
+      && (data.lng is int || data.lng is float) && data.lng >= -180 && data.lng <= 180
+      && data.coordinateSource in [
+        'manual', 'gps', 'latlng_import', 'google_maps_url',
+        'google_my_maps', 'kml', 'kmz', 'csv', 'geojson'
+      ]
+      && isValidNullableNumber(data.accuracyMeters, 0, 100000)
+      && isValidNullableString(data.verifiedAt, 40)
+      && data.village is string && data.village.size() <= 120
+      && data.commune is string && data.commune.size() <= 120
+      && data.district is string && data.district.size() <= 120
+      && data.province is string && data.province.size() <= 120
+      && data.placeDescription is string && data.placeDescription.size() <= 200
+      && data.status in ['Unverified', 'Verified', 'Needs follow-up']
+      && data.notes is string && data.notes.size() <= 2500
+      && data.surveyDate is string && data.surveyDate.size() <= 32
+      && data.responsibleStaff is string && data.responsibleStaff.size() <= 120
+      && data.photos is list && data.photos.size() <= 3
+      && (data.photos.size() == 0 || data.photos[0] is map)
+      && data.createdBy is string && data.createdBy.size() <= 120
+      && data.updatedBy is string && data.updatedBy.size() <= 120
+      && isValidNullableString(data.deletedAt, 40)
+      && isValidNullableString(data.deletedWithMapId, 128)
+      && data.version is int && data.version >= 1 && data.version <= 1000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidLegacyLocation(data, userId, locationId) {
+      return isValidLocationShape(data, locationId)
+        && data.ownerId == userId
+        && (isSuperAdmin() || data.ownerId == request.auth.uid);
+    }
+
+    function isValidPhoto(data, photoId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'mapId', 'locationId', 'dataUrl',
+        'contentType', 'sizeBytes', 'caption', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'mapId', 'locationId', 'dataUrl',
+        'contentType', 'sizeBytes', 'caption', 'createdAt'
+      ])
+      && data.id is string && data.id == photoId && isValidId(data.id)
+      && data.ownerId is string && isValidId(data.ownerId)
+      && data.mapId is string && isValidId(data.mapId)
+      && data.locationId is string && isValidId(data.locationId)
+      && data.dataUrl is string && data.dataUrl.size() <= 360000 && data.dataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')
+      && data.contentType is string && data.contentType.size() <= 60
+      && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 360000
+      && data.caption is string && data.caption.size() <= 240
+      && data.createdAt is timestamp;
+    }
+
+    function isValidWorkspaceSettings(data, userId) {
+      return data.keys().hasAll(['ownerId', 'categories', 'lastBackupAt', 'driveFolderNote', 'updatedAt'])
+      && data.keys().hasOnly(['ownerId', 'categories', 'lastBackupAt', 'driveFolderNote', 'updatedAt'])
+      && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+      && data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 30
+      && data.categories[0] is map
+      && isValidNullableString(data.lastBackupAt, 40)
+      && data.driveFolderNote is string && data.driveFolderNote.size() <= 240
+      && data.updatedAt is timestamp;
+    }
+
+    // ---------- MULTI-PROJECT, USER PROFILE & ADMIN VALIDATORS ----------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'photoURL', 'role', 'status',
+        'canEdit', 'storageBytes', 'projectCount', 'loginCount',
+        'lastLoginAt', 'privacyAcknowledgedAt', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'photoURL', 'role', 'status',
+        'canEdit', 'storageBytes', 'projectCount', 'loginCount',
+        'lastLoginAt', 'privacyAcknowledgedAt', 'createdAt', 'updatedAt'
+      ])
+      && data.uid is string && data.uid == userId && isValidId(data.uid)
+      && data.email is string && data.email.size() <= 160
+      && data.displayName is string && data.displayName.size() <= 120
+      && data.photoURL is string && data.photoURL.size() <= 400
+      && data.role in ['user', 'super_admin']
+      && data.status in ['active', 'suspended']
+      && data.canEdit is bool
+      && data.storageBytes is int && data.storageBytes >= 0 && data.storageBytes <= 100000000000
+      && data.projectCount is int && data.projectCount >= 0 && data.projectCount <= 10000
+      && data.loginCount is int && data.loginCount >= 0 && data.loginCount <= 10000000
+      && data.lastLoginAt is string && data.lastLoginAt.size() <= 40
+      && isValidNullableString(data.privacyAcknowledgedAt, 40)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedByUid', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'email', 'grantedByUid', 'createdAt'])
+      && data.uid is string && data.uid == adminUid && isValidId(data.uid)
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+      && data.grantedByUid is string && isValidId(data.grantedByUid)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidProject(data, projectId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'ownerName', 'ownerEmail', 'name', 'description',
+        'projectTeam', 'defaultCategoryId', 'visibility', 'linkRole',
+        'memberEmails', 'editorEmails', 'viewerEmails', 'categories',
+        'pinCount', 'layerCount', 'storageBytes', 'deletedAt', 'version',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'ownerName', 'ownerEmail', 'name', 'description',
+        'projectTeam', 'defaultCategoryId', 'visibility', 'linkRole',
+        'memberEmails', 'editorEmails', 'viewerEmails', 'categories',
+        'pinCount', 'layerCount', 'storageBytes', 'deletedAt', 'version',
+        'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == projectId && isValidId(data.id)
+      && data.ownerId is string && isValidId(data.ownerId)
+      && data.ownerName is string && data.ownerName.size() <= 120
+      && data.ownerEmail is string && data.ownerEmail.size() <= 160
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+      && data.description is string && data.description.size() <= 1000
+      && data.projectTeam is string && data.projectTeam.size() <= 120
+      && data.defaultCategoryId is string && data.defaultCategoryId.size() >= 1 && data.defaultCategoryId.size() <= 80
+      && data.visibility in ['private', 'restricted', 'anyone_signed_in']
+      && data.linkRole in ['viewer', 'editor']
+      && isValidEmailList(data.memberEmails, 50)
+      && isValidEmailList(data.editorEmails, 50)
+      && isValidEmailList(data.viewerEmails, 50)
+      && data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 30
+      && data.categories[0] is map
+      && data.pinCount is int && data.pinCount >= 0 && data.pinCount <= 100000
+      && data.layerCount is int && data.layerCount >= 0 && data.layerCount <= 500
+      && data.storageBytes is int && data.storageBytes >= 0 && data.storageBytes <= 100000000000
+      && isValidNullableString(data.deletedAt, 40)
+      && data.version is int && data.version >= 1 && data.version <= 1000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectExtensions(data, projectId) {
+      return data.keys().hasAll([
+        'projectId', 'layers', 'featureLayerMap', 'featureCustomFields',
+        'featureIcons', 'formSchemas', 'formTemplates', 'vectorFeatures',
+        'history', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'projectId', 'layers', 'featureLayerMap', 'featureCustomFields',
+        'featureIcons', 'formSchemas', 'formTemplates', 'vectorFeatures',
+        'history', 'updatedAt'
+      ])
+      && data.projectId is string && data.projectId == projectId && isValidId(data.projectId)
+      && data.layers is list && data.layers.size() <= 200
+      && (data.layers.size() == 0 || data.layers[0] is map)
+      && data.featureLayerMap is map && data.featureLayerMap.size() <= 5000
+      && data.featureCustomFields is map && data.featureCustomFields.size() <= 5000
+      && data.featureIcons is map && data.featureIcons.size() <= 5000
+      && data.formSchemas is list && data.formSchemas.size() <= 100
+      && (data.formSchemas.size() == 0 || data.formSchemas[0] is map)
+      && data.formTemplates is list && data.formTemplates.size() <= 50
+      && (data.formTemplates.size() == 0 || data.formTemplates[0] is map)
+      && data.vectorFeatures is list && data.vectorFeatures.size() <= 500
+      && (data.vectorFeatures.size() == 0 || data.vectorFeatures[0] is map)
+      && data.history is list && data.history.size() <= 250
+      && (data.history.size() == 0 || data.history[0] is map)
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectBackup(data, backupId) {
+      return data.keys().hasAll([
+        'id', 'projectId', 'projectName', 'ownerId', 'ownerEmail',
+        'reason', 'pinCount', 'storageBytes', 'payloadJson',
+        'createdByUid', 'createdByEmail', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'projectId', 'projectName', 'ownerId', 'ownerEmail',
+        'reason', 'pinCount', 'storageBytes', 'payloadJson',
+        'createdByUid', 'createdByEmail', 'createdAt'
+      ])
+      && data.id is string && data.id == backupId && isValidId(data.id)
+      && data.projectId is string && isValidId(data.projectId)
+      && data.projectName is string && data.projectName.size() <= 160
+      && data.ownerId is string && isValidId(data.ownerId)
+      && data.ownerEmail is string && data.ownerEmail.size() <= 160
+      && data.reason in ['manual', 'before_delete', 'auto_snapshot', 'admin_snapshot']
+      && data.pinCount is int && data.pinCount >= 0 && data.pinCount <= 100000
+      && data.storageBytes is int && data.storageBytes >= 0 && data.storageBytes <= 100000000000
+      && data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 700000
+      && data.createdByUid is string && isValidId(data.createdByUid)
+      && data.createdByEmail is string && data.createdByEmail.size() <= 160
+      && data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data, logId) {
+      return data.keys().hasAll([
+        'id', 'actorUid', 'actorEmail', 'actorName', 'action',
+        'targetType', 'targetId', 'targetName', 'ownerUid',
+        'details', 'isAdminAction', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'actorUid', 'actorEmail', 'actorName', 'action',
+        'targetType', 'targetId', 'targetName', 'ownerUid',
+        'details', 'isAdminAction', 'createdAt'
+      ])
+      && data.id is string && data.id == logId && isValidId(data.id)
+      && data.actorUid is string && isValidId(data.actorUid)
+      && data.actorEmail is string && data.actorEmail.size() <= 160
+      && data.actorName is string && data.actorName.size() <= 120
+      && data.action in [
+        'login', 'project_created', 'project_updated', 'project_duplicated',
+        'project_deleted', 'project_restored', 'project_purged',
+        'project_shared', 'permission_changed', 'access_revoked',
+        'data_imported', 'data_exported', 'backup_created', 'backup_restored',
+        'admin_user_updated', 'admin_project_restored', 'admin_project_edited',
+        'admin_backup_restored'
+      ]
+      && data.targetType in ['user', 'project', 'data', 'backup', 'system']
+      && data.targetId is string && data.targetId.size() <= 128
+      && data.targetName is string && data.targetName.size() <= 160
+      && data.ownerUid is string && data.ownerUid.size() <= 128
+      && data.details is string && data.details.size() <= 500
+      && data.isAdminAction is bool
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAdminAuditLog(data, logId) {
+      return data.keys().hasAll([
+        'id', 'adminUid', 'adminEmail', 'action',
+        'targetType', 'targetId', 'targetName', 'details', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'adminUid', 'adminEmail', 'action',
+        'targetType', 'targetId', 'targetName', 'details', 'createdAt'
+      ])
+      && data.id is string && data.id == logId && isValidId(data.id)
+      && data.adminUid is string && isValidId(data.adminUid)
+      && data.adminEmail is string && data.adminEmail.size() <= 160
+      && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+      && data.targetType in ['user', 'project', 'backup', 'system']
+      && data.targetId is string && data.targetId.size() <= 128
+      && data.targetName is string && data.targetName.size() <= 160
+      && data.details is string && data.details.size() <= 500
+      && data.createdAt is timestamp;
+    }
+
+    // ---------- PROJECT AUTHORIZATION HELPERS ----------
+    function isProjectOwner(projData) {
+      return projData.ownerId == request.auth.uid;
+    }
+
+    function isProjectEditor(projData) {
+      return request.auth.token.email is string
+        && request.auth.token.email.lower() in projData.editorEmails;
+    }
+
+    function isProjectViewer(projData) {
+      return request.auth.token.email is string
+        && request.auth.token.email.lower() in projData.viewerEmails;
+    }
+
+    function canReadProject(projData) {
+      return isActiveUser() && (
+        isSuperAdmin()
+        || isProjectOwner(projData)
+        || (projData.deletedAt == null && (
+          isProjectEditor(projData)
+          || isProjectViewer(projData)
+          || projData.visibility == 'anyone_signed_in'
+        ))
+      );
+    }
+
+    function canEditProjectData(projData) {
+      return isActiveUser() && canUserAccountEdit() && (
+        isSuperAdmin()
+        || isProjectOwner(projData)
+        || (projData.deletedAt == null && (
+          isProjectEditor(projData)
+          || (projData.visibility == 'anyone_signed_in' && projData.linkRole == 'editor')
+        ))
+      );
+    }
+
+    // ---------- PLATFORM USER PROFILES & ADMINS ----------
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (request.auth.uid == adminUid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming(), adminUid)
+        && incoming().grantedByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSuperAdmin() && isValidId(adminUid);
+    }
+
+    match /userProfiles/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (request.auth.uid == userId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && (incoming().role == 'user' || (incoming().role == 'super_admin' && isSuperAdmin()))
+        && incoming().status == 'active'
+        && incoming().canEdit == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'status', 'canEdit', 'storageBytes', 'projectCount',
+            'loginCount', 'lastLoginAt', 'displayName', 'email', 'photoURL',
+            'privacyAcknowledgedAt', 'updatedAt'
+          ]))
+          || (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().canEdit == existing().canEdit
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'displayName', 'photoURL', 'storageBytes', 'projectCount',
+              'loginCount', 'lastLoginAt', 'privacyAcknowledgedAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(userId);
+    }
+
+    // ---------- COLLABORATIVE MULTI-USER PROJECTS ----------
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && canReadProject(resource.data);
+      allow list: if isActiveUser() && (
+        isSuperAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || (request.auth.token.email is string && request.auth.token.email.lower() in resource.data.memberEmails)
+      );
+      allow create: if isActiveUser() && canUserAccountEdit()
+        && isValidId(projectId)
+        && isValidProject(incoming(), projectId)
+        && (isSuperAdmin() || incoming().ownerId == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isActiveUser() && canUserAccountEdit()
+        && isValidId(projectId)
+        && isValidProject(incoming(), projectId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerId', 'ownerName', 'ownerEmail', 'name', 'description',
+            'projectTeam', 'defaultCategoryId', 'visibility', 'linkRole',
+            'memberEmails', 'editorEmails', 'viewerEmails', 'categories',
+            'pinCount', 'layerCount', 'storageBytes', 'deletedAt', 'version', 'updatedAt'
+          ]))
+          || (
+            isProjectOwner(existing())
+            && incoming().ownerId == existing().ownerId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'projectTeam', 'defaultCategoryId',
+              'visibility', 'linkRole', 'memberEmails', 'editorEmails',
+              'viewerEmails', 'categories', 'pinCount', 'layerCount',
+              'storageBytes', 'deletedAt', 'version', 'updatedAt'
+            ])
+          )
+          || (
+            existing().deletedAt == null
+            && canEditProjectData(existing())
+            && incoming().ownerId == existing().ownerId
+            && incoming().visibility == existing().visibility
+            && incoming().linkRole == existing().linkRole
+            && incoming().memberEmails == existing().memberEmails
+            && incoming().editorEmails == existing().editorEmails
+            && incoming().viewerEmails == existing().viewerEmails
+            && incoming().deletedAt == existing().deletedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'categories', 'pinCount', 'layerCount', 'storageBytes', 'version', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isActiveUser()
+        && isValidId(projectId)
+        && (isSuperAdmin() || isProjectOwner(existing()));
+
+      match /locations/{locationId} {
+        allow get: if isValidId(projectId) && isValidId(locationId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canReadProject(get(/databases/$(database)/documents/projects/$(projectId)).data);
+        allow list: if isValidId(projectId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canReadProject(get(/databases/$(database)/documents/projects/$(projectId)).data);
+        allow create: if isValidId(projectId) && isValidId(locationId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          && isValidLocationShape(incoming(), locationId)
+          && incoming().mapId == projectId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(projectId) && isValidId(locationId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          && isValidLocationShape(incoming(), locationId)
+          && incoming().id == existing().id
+          && incoming().mapId == existing().mapId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'categoryId', 'color', 'lat', 'lng', 'coordinateSource',
+            'accuracyMeters', 'verifiedAt', 'village', 'commune', 'district',
+            'province', 'placeDescription', 'status', 'notes', 'surveyDate',
+            'responsibleStaff', 'photos', 'updatedBy', 'deletedAt',
+            'deletedWithMapId', 'version', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(locationId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data);
+      }
+
+      match /photos/{photoId} {
+        allow get: if isValidId(projectId) && isValidId(photoId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canReadProject(get(/databases/$(database)/documents/projects/$(projectId)).data);
+        allow list: if isValidId(projectId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canReadProject(get(/databases/$(database)/documents/projects/$(projectId)).data);
+        allow create: if isValidId(projectId) && isValidId(photoId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          && isValidPhoto(incoming(), photoId)
+          && incoming().mapId == projectId
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(projectId) && isValidId(photoId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          && isValidPhoto(incoming(), photoId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().mapId == existing().mapId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'dataUrl', 'contentType', 'sizeBytes']);
+        allow delete: if isValidId(projectId) && isValidId(photoId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data);
+      }
+
+      match /extensions/{extId} {
+        allow get: if isValidId(projectId) && isValidId(extId) && extId == 'workspace'
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canReadProject(get(/databases/$(database)/documents/projects/$(projectId)).data);
+        allow create: if isValidId(projectId) && isValidId(extId) && extId == 'workspace'
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          && isValidProjectExtensions(incoming(), projectId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(projectId) && isValidId(extId) && extId == 'workspace'
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data)
+          && isValidProjectExtensions(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'layers', 'featureLayerMap', 'featureCustomFields', 'featureIcons',
+            'formSchemas', 'formTemplates', 'vectorFeatures', 'history', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(extId)
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && (isSuperAdmin() || isProjectOwner(get(/databases/$(database)/documents/projects/$(projectId)).data));
+      }
+    }
+
+    // ---------- PROJECT RECOVERY BACKUPS ----------
+    match /projectBackups/{backupId} {
+      allow get: if isValidId(backupId) && isActiveUser()
+        && (isSuperAdmin() || resource.data.ownerId == request.auth.uid);
+      allow list: if isActiveUser()
+        && (isSuperAdmin() || resource.data.ownerId == request.auth.uid);
+      allow create: if isActiveUser()
+        && isValidId(backupId)
+        && isValidProjectBackup(incoming(), backupId)
+        && (isSuperAdmin() || incoming().ownerId == request.auth.uid)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSuperAdmin() && isValidId(backupId);
+    }
+
+    // ---------- ACTIVITY & ADMIN AUDIT LOGS (IMMUTABLE) ----------
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId) && isActiveUser()
+        && (isSuperAdmin() || resource.data.actorUid == request.auth.uid || resource.data.ownerUid == request.auth.uid);
+      allow list: if isActiveUser()
+        && (isSuperAdmin() || resource.data.actorUid == request.auth.uid || resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidActivityLog(incoming(), logId)
+        && incoming().actorUid == request.auth.uid
+        && (!incoming().isAdminAction || isSuperAdmin())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && isValidId(logId)
+        && isValidAdminAuditLog(incoming(), logId)
+        && incoming().adminUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // ---------- PRESERVED LEGACY PERSONAL WORKSPACE PATHS ----------
+    match /users/{userId}/maps/{mapId} {
+      allow get: if isValidId(userId) && isValidId(mapId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || isSuperAdmin();
+      allow create: if (isVerifiedOwner(userId) || isSuperAdmin())
+        && isValidId(userId) && isValidId(mapId)
+        && isValidMap(incoming(), userId, mapId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (isVerifiedOwner(userId) || isSuperAdmin())
+        && isValidId(userId) && isValidId(mapId)
+        && isValidMap(incoming(), userId, mapId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'description', 'projectTeam', 'defaultCategoryId',
+          'deletedAt', 'version', 'updatedAt'
+        ]);
+      allow delete: if (isVerifiedOwner(userId) || isSuperAdmin()) && isValidId(userId) && isValidId(mapId);
+    }
+
+    match /users/{userId}/locations/{locationId} {
+      allow get: if isValidId(userId) && isValidId(locationId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || isSuperAdmin();
+      allow create: if (isVerifiedOwner(userId) || isSuperAdmin())
+        && isValidId(userId) && isValidId(locationId)
+        && isValidLegacyLocation(incoming(), userId, locationId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(userId)/maps/$(incoming().mapId));
+      allow update: if (isVerifiedOwner(userId) || isSuperAdmin())
+        && isValidId(userId) && isValidId(locationId)
+        && isValidLegacyLocation(incoming(), userId, locationId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().mapId == existing().mapId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'categoryId', 'color', 'lat', 'lng', 'coordinateSource',
+          'accuracyMeters', 'verifiedAt', 'village', 'commune', 'district',
+          'province', 'placeDescription', 'status', 'notes', 'surveyDate',
+          'responsibleStaff', 'photos', 'updatedBy', 'deletedAt',
+          'deletedWithMapId', 'version', 'updatedAt'
+        ]);
+      allow delete: if (isVerifiedOwner(userId) || isSuperAdmin()) && isValidId(userId) && isValidId(locationId);
+    }
+
+    match /users/{userId}/photos/{photoId} {
+      allow get: if isValidId(userId) && isValidId(photoId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || isSuperAdmin();
+      allow create: if (isVerifiedOwner(userId) || isSuperAdmin())
+        && isValidId(userId) && isValidId(photoId)
+        && isValidPhoto(incoming(), photoId)
+        && incoming().ownerId == userId
+        && (isSuperAdmin() || incoming().ownerId == request.auth.uid)
+        && incoming().createdAt == request.time;
+      allow update: if (isVerifiedOwner(userId) || isSuperAdmin())
+        && isValidId(userId) && isValidId(photoId)
+        && isValidPhoto(incoming(), photoId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'dataUrl', 'contentType', 'sizeBytes']);
+      allow delete: if (isVerifiedOwner(userId) || isSuperAdmin()) && isValidId(userId) && isValidId(photoId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isValidId(userId) && isValidId(settingId) && settingId == 'workspace' && (isOwner(userId) || isSuperAdmin());
+      allow create, update: if isVerifiedOwner(userId)
+        && isValidId(userId) && isValidId(settingId) && settingId == 'workspace'
+        && isValidWorkspaceSettings(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    function isValidSharedMap(data, shareId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'ownerName', 'ownerEmail', 'sourceMapId',
+        'mapName', 'description', 'visibility', 'viewerEmails',
+        'categories', 'pinCount', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'ownerName', 'ownerEmail', 'sourceMapId',
+        'mapName', 'description', 'visibility', 'viewerEmails',
+        'categories', 'pinCount', 'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == shareId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == request.auth.uid
+      && data.ownerName is string && data.ownerName.size() <= 120
+      && data.ownerEmail is string && data.ownerEmail.size() <= 160
+      && data.sourceMapId is string && isValidId(data.sourceMapId)
+      && data.mapName is string && data.mapName.size() >= 1 && data.mapName.size() <= 160
+      && data.description is string && data.description.size() <= 1000
+      && data.visibility in ['restricted', 'anyone_signed_in']
+      && isValidEmailList(data.viewerEmails, 50)
+      && data.categories is list && data.categories.size() <= 30
+      && (data.categories.size() == 0 || data.categories[0] is map)
+      && data.pinCount is int && data.pinCount >= 0 && data.pinCount <= 50000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedPin(data, pinId) {
+      return data.keys().hasAll([
+        'id', 'name', 'categoryId', 'color', 'lat', 'lng', 'status', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'name', 'categoryId', 'color', 'lat', 'lng', 'status',
+        'notes', 'village', 'commune', 'district', 'province',
+        'placeDescription', 'surveyDate', 'customFields', 'updatedAt'
+      ])
+      && data.id is string && data.id == pinId && isValidId(data.id)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+      && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 80
+      && data.color is string && data.color.matches('^#[0-9A-Fa-f]{6}$')
+      && (data.lat is int || data.lat is float) && data.lat >= -90 && data.lat <= 90
+      && (data.lng is int || data.lng is float) && data.lng >= -180 && data.lng <= 180
+      && data.status in ['Unverified', 'Verified', 'Needs follow-up']
+      && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2500))
+      && (!('village' in data) || (data.village is string && data.village.size() <= 120))
+      && (!('commune' in data) || (data.commune is string && data.commune.size() <= 120))
+      && (!('district' in data) || (data.district is string && data.district.size() <= 120))
+      && (!('province' in data) || (data.province is string && data.province.size() <= 120))
+      && (!('placeDescription' in data) || (data.placeDescription is string && data.placeDescription.size() <= 200))
+      && (!('surveyDate' in data) || (data.surveyDate is string && data.surveyDate.size() <= 32))
+      && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 40))
+      && data.updatedAt is timestamp;
+    }
+
+    function canReadSharedMapData(data) {
+      return isVerifiedUser() && (
+        isSuperAdmin()
+        || data.ownerId == request.auth.uid
+        || data.visibility == 'anyone_signed_in'
+        || (request.auth.token.email is string && request.auth.token.email.lower() in data.viewerEmails)
+      );
+    }
+
+    // Legacy view-only shared map snapshots
+    match /sharedMaps/{shareId} {
+      allow get: if isValidId(shareId) && canReadSharedMapData(resource.data);
+      allow list: if isVerifiedUser() && (
+        isSuperAdmin()
+        || resource.data.ownerId == request.auth.uid
+        || (request.auth.token.email is string && request.auth.token.email.lower() in resource.data.viewerEmails)
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(shareId)
+        && isValidSharedMap(incoming(), shareId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(shareId)
+        && (existing().ownerId == request.auth.uid || isSuperAdmin())
+        && isValidSharedMap(incoming(), shareId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().sourceMapId == existing().sourceMapId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser()
+        && isValidId(shareId)
+        && (existing().ownerId == request.auth.uid || isSuperAdmin());
+
+      match /pins/{pinId} {
+        allow get: if isValidId(shareId)
+          && isValidId(pinId)
+          && exists(/databases/$(database)/documents/sharedMaps/$(shareId))
+          && canReadSharedMapData(get(/databases/$(database)/documents/sharedMaps/$(shareId)).data);
+        allow list: if isValidId(shareId)
+          && exists(/databases/$(database)/documents/sharedMaps/$(shareId))
+          && canReadSharedMapData(get(/databases/$(database)/documents/sharedMaps/$(shareId)).data);
+        allow create, update: if isVerifiedUser()
+          && isValidId(shareId)
+          && isValidId(pinId)
+          && exists(/databases/$(database)/documents/sharedMaps/$(shareId))
+          && (get(/databases/$(database)/documents/sharedMaps/$(shareId)).data.ownerId == request.auth.uid || isSuperAdmin())
+          && isValidSharedPin(incoming(), pinId)
+          && incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser()
+          && isValidId(shareId)
+          && isValidId(pinId)
+          && exists(/databases/$(database)/documents/sharedMaps/$(shareId))
+          && (get(/databases/$(database)/documents/sharedMaps/$(shareId)).data.ownerId == request.auth.uid || isSuperAdmin());
+      }
+    }
+  }
+}
