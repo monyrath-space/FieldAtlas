@@ -95,9 +95,11 @@ import {
   subscribeDriveToken,
 } from './lib/firebase';
 import {
+  canReplayOfflineOp,
   enqueueOfflineOp,
   getOfflineQueue,
   loadOfflineModePref,
+  mergePendingOfflineOps,
   OfflineQueueOp,
   OfflineQueueOpInput,
   saveOfflineModePref,
@@ -992,6 +994,9 @@ function FieldAtlasWorkspace() {
     try {
       for (const op of queue) {
         try {
+          if (!canReplayOfflineOp(op)) {
+            throw new Error('This queued operation needs review before syncing.');
+          }
           if (op.type === 'upsert_location') {
             await projectUpsertLocation(op.location.mapId, op.location, op.isCreate);
           } else if (op.type === 'batch_create_locations') {
@@ -999,8 +1004,11 @@ function FieldAtlasWorkspace() {
             if (firstPid) await projectBatchCreateLocations(firstPid, op.locations);
           } else if (op.type === 'delete_location_permanent') {
             await projectDeleteLocationPermanently(op.location.mapId, op.location);
-          } else if (op.type === 'clear_all_locations' && activeProjectId) {
-            await projectClearAllLocations(activeProjectId);
+          } else {
+            // Legacy clear-all entries do not identify the project. Never apply
+            // one to whichever project happens to be open after reconnecting.
+            // Retain unsupported entries for review instead of dropping them.
+            throw new Error('This queued operation needs review before syncing.');
           }
         } catch {
           remaining.push(op);
@@ -1010,16 +1018,17 @@ function FieldAtlasWorkspace() {
           current: completed,
           total,
           percent: Math.round((completed / total) * 100),
-          detail: `Synced ${completed} of ${total}`,
+          detail: `Processed ${completed} of ${total}`,
         });
       }
-      saveOfflineQueue(user.uid, remaining);
-      setPendingSyncCount(remaining.length);
-      if (remaining.length === 0) {
+      const pending = mergePendingOfflineOps(queue, remaining, getOfflineQueue(user.uid));
+      saveOfflineQueue(user.uid, pending);
+      setPendingSyncCount(pending.length);
+      if (pending.length === 0) {
         syncTask.complete(`Synced ${total} ${total === 1 ? 'change' : 'changes'}`);
         showToast(`Synced ${total} offline ${total === 1 ? 'change' : 'changes'}.`, 'success');
       } else {
-        syncTask.fail(`${remaining.length} still pending`);
+        syncTask.fail(`${pending.length} still pending`);
       }
     } finally {
       flushingRef.current = false;
@@ -1333,6 +1342,10 @@ function FieldAtlasWorkspace() {
 
   const executeClearProjectLocations = useCallback(async () => {
     if (!currentProject || !canEditActiveProject) return;
+    if (effectivelyOffline) {
+      showToast('Reconnect before clearing all pins so the correct project can be confirmed.', 'error');
+      return;
+    }
     const count = locations.length;
     setLocations([]);
     setSelectedLocationId(null);
@@ -1346,13 +1359,6 @@ function FieldAtlasWorkspace() {
       history: [],
     }));
     setFitRequestKey((k) => k + 1);
-
-    if (effectivelyOffline && user) {
-      const nextQueue = enqueueOfflineOp(user.uid, { type: 'clear_all_locations' });
-      setPendingSyncCount(nextQueue.length);
-      showToast(`Cleared ${count} pins locally. Will sync when online.`, 'info');
-      return;
-    }
 
     const task = startBackgroundTask(
       'trash',

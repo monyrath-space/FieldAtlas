@@ -142,6 +142,33 @@ export type OfflineQueueOpInput = OfflineQueueOp extends infer T
     : never
   : never;
 
+/** Only operations with an unambiguous project target may be replayed. */
+export function canReplayOfflineOp(op: OfflineQueueOp): boolean {
+  switch (op.type) {
+    case 'upsert_location':
+    case 'delete_location_permanent':
+      return Boolean(op.location.mapId);
+    case 'batch_create_locations': {
+      const projectId = op.locations[0]?.mapId;
+      return Boolean(projectId) && op.locations.every((location) => location.mapId === projectId);
+    }
+    // Old clear-all operations have no project ID; the remaining legacy
+    // workspace operations do not have a safe project-specific replay path.
+    default:
+      return false;
+  }
+}
+
+/** Keep operations enqueued while an earlier batch was syncing. */
+export function mergePendingOfflineOps(
+  processedBatch: OfflineQueueOp[],
+  failed: OfflineQueueOp[],
+  currentQueue: OfflineQueueOp[],
+): OfflineQueueOp[] {
+  const processedIds = new Set(processedBatch.map((op) => op.id));
+  return [...failed, ...currentQueue.filter((op) => !processedIds.has(op.id))];
+}
+
 export function enqueueOfflineOp(
   uid: string,
   op: OfflineQueueOpInput,
