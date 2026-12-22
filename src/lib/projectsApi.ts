@@ -755,7 +755,9 @@ export async function syncLegacyMapsToProjectsIfNeeded(
 }
 
 // ---------- DASHBOARD PROJECT LISTING (FAST METADATA ONLY) ----------
-export async function loadAuthorizedProjects(
+const authorizedProjectLoads = new Map<string, Promise<ProjectRecord[]>>();
+
+async function fetchAuthorizedProjects(
   uid: string,
   userEmail: string | null | undefined,
 ): Promise<ProjectRecord[]> {
@@ -787,6 +789,21 @@ export async function loadAuthorizedProjects(
   }
 
   return Array.from(byId.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function loadAuthorizedProjects(
+  uid: string,
+  userEmail: string | null | undefined,
+): Promise<ProjectRecord[]> {
+  const requestKey = `${uid}:${normalizeEmail(userEmail)}`;
+  const activeLoad = authorizedProjectLoads.get(requestKey);
+  if (activeLoad) return activeLoad;
+
+  const load = fetchAuthorizedProjects(uid, userEmail).finally(() => {
+    authorizedProjectLoads.delete(requestKey);
+  });
+  authorizedProjectLoads.set(requestKey, load);
+  return load;
 }
 
 export async function fetchSingleProject(projectId: string): Promise<ProjectRecord | null> {

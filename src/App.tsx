@@ -236,6 +236,49 @@ function projectsCacheKey(uid: string): string {
   return `fieldatlas_projects_list_v1_${uid}`;
 }
 
+const PROJECT_LIST_CACHE_TTL_MS = 10 * 60 * 1000;
+const PROJECT_LIST_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+
+interface CachedProjectList {
+  projects: ProjectRecord[];
+  cachedAt: number;
+}
+
+function readCachedProjectList(uid: string): CachedProjectList | null {
+  try {
+    const raw = localStorage.getItem(projectsCacheKey(uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ProjectRecord[] | Partial<CachedProjectList>;
+
+    // Keep lists saved by earlier app versions usable, but fetch a fresh copy once.
+    if (Array.isArray(parsed)) return { projects: parsed, cachedAt: 0 };
+    if (!parsed || !Array.isArray(parsed.projects)) return null;
+
+    return {
+      projects: parsed.projects,
+      cachedAt: typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedProjectList(uid: string, projects: ProjectRecord[]): void {
+  try {
+    localStorage.setItem(
+      projectsCacheKey(uid),
+      JSON.stringify({ projects, cachedAt: Date.now() } satisfies CachedProjectList),
+    );
+  } catch {
+    // A dashboard cache is an enhancement, never a blocker.
+  }
+}
+
+function isQuotaReadError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /quota(?: limit)? exceeded|resource[- ]exhausted/i.test(message);
+}
+
 function FieldAtlasWorkspace() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -337,6 +380,8 @@ function FieldAtlasWorkspace() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const mapMenuRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const projectListRetryAfterRef = useRef(0);
+  const quotaNoticeUntilRef = useRef(0);
 
   const isSuperAdmin = useMemo(() => {
     if (!user) return false;
@@ -644,34 +689,63 @@ function FieldAtlasWorkspace() {
   }, []);
 
   const refreshAuthorizedProjects = useCallback(
-    async (fbUser: User) => {
+    async (fbUser: User, options: { force?: boolean } = {}) => {
+      const cached = readCachedProjectList(fbUser.uid);
+      const cachedProjects = cached?.projects || [];
+      const cacheIsFresh =
+        Boolean(cached) && Date.now() - (cached?.cachedAt || 0) < PROJECT_LIST_CACHE_TTL_MS;
+
+      if (cached) setProjects(cachedProjects);
+
+      // Normal dashboard visits use saved metadata. Mutation paths below pass force so the
+      // list remains current after a successful create, import, share, or delete.
+      if (!options.force && cacheIsFresh) {
+        setLoadingProjects(false);
+        return cachedProjects;
+      }
+
+      // A quota rejection will not improve by immediately retrying it. Keep the workspace
+      // usable and give Firestore time to reset its allowance before another automatic request.
+      if (Date.now() < projectListRetryAfterRef.current) {
+        setLoadingProjects(false);
+        return cachedProjects;
+      }
+
       setLoadingProjects(true);
       try {
-        try {
-          const cachedRaw = localStorage.getItem(projectsCacheKey(fbUser.uid));
-          if (cachedRaw) {
-            const parsed = JSON.parse(cachedRaw) as ProjectRecord[];
-            if (Array.isArray(parsed)) setProjects(parsed);
-          }
-        } catch {
-          // ignore
-        }
-
         const list = await loadAuthorizedProjects(fbUser.uid, fbUser.email);
         setProjects(list);
-        try {
-          localStorage.setItem(projectsCacheKey(fbUser.uid), JSON.stringify(list));
-        } catch {
-          // ignore
-        }
+        saveCachedProjectList(fbUser.uid, list);
         const owned = list.filter((p) => p.ownerId === fbUser.uid);
         void syncUserProfileMetrics(fbUser.uid, owned);
         return list;
+      } catch (error) {
+        if (isQuotaReadError(error)) {
+          projectListRetryAfterRef.current = Date.now() + PROJECT_LIST_QUOTA_COOLDOWN_MS;
+          if (Date.now() >= quotaNoticeUntilRef.current) {
+            quotaNoticeUntilRef.current = projectListRetryAfterRef.current;
+            showToast(
+              cached
+                ? 'Cloud reads have reached their daily limit. Showing your saved projects until it resets.'
+                : 'Cloud reads have reached their daily limit. Please retry after the quota resets or enable billing.',
+              'error',
+            );
+          }
+          return cachedProjects;
+        }
+
+        if (cached) {
+          showToast('Could not refresh projects. Showing your saved project list.', 'error');
+          return cachedProjects;
+        }
+
+        showToast('Could not load projects. Please check your connection and try again.', 'error');
+        return [];
       } finally {
         setLoadingProjects(false);
       }
     },
-    [],
+    [showToast],
   );
 
   // Auth listener -> enforce user status + migrate legacy maps + land on My Projects Dashboard
@@ -2029,7 +2103,7 @@ function FieldAtlasWorkspace() {
       createdProjects.push(finalProj);
     }
 
-    await refreshAuthorizedProjects(user);
+    await refreshAuthorizedProjects(user, { force: true });
     if (createdProjects[0]) {
       await openProject(createdProjects[0]);
     }
@@ -2263,7 +2337,7 @@ function FieldAtlasWorkspace() {
       details: `Created organized Google My Maps project "${newProj.name}" with ${layers.length} layers, ${createdLocs.length} pins, and ${vectorFeatures.length} shapes`,
     });
 
-    await refreshAuthorizedProjects(user);
+    await refreshAuthorizedProjects(user, { force: true });
     const hydratedProj: ProjectRecord = {
       ...newProj,
       pinCount: createdLocs.length,
@@ -2399,7 +2473,7 @@ function FieldAtlasWorkspace() {
             onBackToDashboard={() => setActiveView('dashboard')}
             onOpenProject={(proj) => void openProject(proj)}
             onProjectsMutated={async () => {
-              await refreshAuthorizedProjects(user);
+              await refreshAuthorizedProjects(user, { force: true });
             }}
             onStatusToast={showToast}
           />
