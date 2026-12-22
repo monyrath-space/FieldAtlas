@@ -61,7 +61,7 @@ export function AllProjectsMapView({
   const activeProjects = useMemo(() => projects.filter((p) => !p.deletedAt), [projects]);
 
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
-    activeProjects.slice(0, 8).map((p) => p.id),
+    activeProjects.slice(0, 1).map((p) => p.id),
   );
   const [ownershipFilter, setOwnershipFilter] = useState<'all' | 'owned' | 'shared'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | VerificationStatus>('all');
@@ -116,7 +116,7 @@ export function AllProjectsMapView({
   useEffect(() => {
     setSelectedIds((prev) => {
       if (prev.length === 0 && activeProjects.length > 0) {
-        return activeProjects.slice(0, 8).map((p) => p.id);
+        return activeProjects.slice(0, 1).map((p) => p.id);
       }
       const valid = prev.filter((id) => activeProjects.some((p) => p.id === id));
       return valid;
