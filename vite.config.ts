@@ -5,8 +5,11 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+const appBase = process.env.GITHUB_ACTIONS === 'true' ? '/FieldAtlas/' : '/';
+
 export default defineConfig(() => {
   return {
+    base: appBase,
     plugins: [
       react(),
       tailwindcss(),
@@ -14,30 +17,30 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
-          id: '/',
+          id: appBase,
           name: 'FieldAtlas — Personal Map Workspace',
           short_name: 'FieldAtlas',
           description: 'Offline-ready mapping and GIS field survey workspace with Google Drive backup and import.',
           theme_color: '#0f766e',
           background_color: '#f8fafc',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: appBase,
+          scope: appBase,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${appBase}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${appBase}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${appBase}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -47,10 +50,10 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [new RegExp('^/api/')],
           runtimeCaching: [
             {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              urlPattern: new RegExp('^https://fonts[.]googleapis[.]com/.*$', 'i'),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'google-fonts-cache',
@@ -62,7 +65,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              urlPattern: new RegExp('^https://fonts[.]gstatic[.]com/.*$', 'i'),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'gstatic-fonts-cache',
@@ -74,7 +77,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^https:\/\/[abc]\.tile\.openstreetmap\.org\/.*/i,
+              urlPattern: new RegExp('^https://[abc][.]tile[.]openstreetmap[.]org/.*$', 'i'),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'osm-street-tiles',
@@ -86,7 +89,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^https:\/\/server\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery\/.*/i,
+              urlPattern: new RegExp('^https://server[.]arcgisonline[.]com/ArcGIS/rest/services/World_Imagery/.*$', 'i'),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'esri-satellite-tiles',
@@ -98,7 +101,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^https:\/\/[abc]\.tile\.opentopomap\.org\/.*/i,
+              urlPattern: new RegExp('^https://[abc][.]tile[.]opentopomap[.]org/.*$', 'i'),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'osm-terrain-tiles',
@@ -110,7 +113,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^https:\/\/services\.arcgisonline\.com\/ArcGIS\/rest\/services\/Reference\/World_Boundaries_and_Places\/.*/i,
+              urlPattern: new RegExp('^https://services[.]arcgisonline[.]com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/.*$', 'i'),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'esri-labels-tiles',
