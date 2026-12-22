@@ -9,6 +9,27 @@ import {
   UserProfileRecord,
 } from '../types/atlas';
 
+/** Preserve the existing state object when calculated project statistics are unchanged. */
+export function updateProjectStatsInList(
+  projects: ProjectRecord[],
+  projectId: string,
+  pinCount: number,
+  layerCount: number,
+  storageBytes: number,
+): ProjectRecord[] {
+  const index = projects.findIndex((project) => project.id === projectId);
+  if (index < 0) return projects;
+  const project = projects[index];
+  if (
+    project.pinCount === pinCount &&
+    project.layerCount === layerCount &&
+    project.storageBytes === storageBytes
+  ) return projects;
+  const updated = projects.slice();
+  updated[index] = { ...project, pinCount, layerCount, storageBytes };
+  return updated;
+}
+
 export function normalizeEmail(email: string | null | undefined): string {
   return (email || '').trim().toLowerCase();
 }

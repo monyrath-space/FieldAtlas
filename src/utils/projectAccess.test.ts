@@ -11,6 +11,7 @@ import {
   isSuperAdminEmail,
   normalizeCollaborators,
   resolveUserProjectRole,
+  updateProjectStatsInList,
 } from './projectAccess';
 import {
   ActivityLogRecord,
@@ -47,6 +48,18 @@ function makeProject(overrides: Partial<ProjectRecord> = {}): ProjectRecord {
     ...overrides,
   };
 }
+
+test('unchanged calculated project statistics preserve state identity across repeated saves', () => {
+  const original = [makeProject(), makeProject({ id: 'other' })];
+  const changed = updateProjectStatsInList(original, 'prj-1', 13, 3, 25000);
+  assert.notStrictEqual(changed, original);
+  assert.strictEqual(changed[1], original[1]);
+  assert.equal(changed[0].pinCount, 13);
+  for (let i = 0; i < 5; i += 1) {
+    assert.strictEqual(updateProjectStatsInList(changed, 'prj-1', 13, 3, 25000), changed);
+  }
+  assert.strictEqual(updateProjectStatsInList(changed, 'missing', 1, 1, 1), changed);
+});
 
 test('isSuperAdminEmail strictly requires verified matching email', () => {
   assert.equal(isSuperAdminEmail(SUPER_ADMIN_EMAIL, true), true);

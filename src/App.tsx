@@ -85,6 +85,7 @@ import {
   estimateLocationsStorageBytes,
   isSuperAdminEmail,
   resolveUserProjectRole,
+  updateProjectStatsInList,
 } from './utils/projectAccess';
 import {
   auth,
@@ -562,12 +563,10 @@ function FieldAtlasWorkspace() {
         const activeLocs = locations.filter((l) => !l.deletedAt);
         const storageBytes = estimateLocationsStorageBytes(activeLocs);
         const layerCount = extensions.layers.filter((l) => l.mapId === currentProject.id).length;
+        // Returning the same array when nothing changed is essential: replacing
+        // currentProject on every pass retriggers this effect and writes forever.
         setProjects((prev) =>
-          prev.map((p) =>
-            p.id === currentProject.id
-              ? { ...p, pinCount: activeLocs.length, layerCount, storageBytes }
-              : p,
-          ),
+          updateProjectStatsInList(prev, currentProject.id, activeLocs.length, layerCount, storageBytes),
         );
         void updateProjectStatsOnly(currentProject, activeLocs.length, layerCount, storageBytes);
       }
