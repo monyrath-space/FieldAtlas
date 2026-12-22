@@ -3036,6 +3036,7 @@ function FieldAtlasWorkspace() {
             const targetName = lid
               ? mapLayers.find((l) => l.id === lid)?.name || 'layer'
               : 'Default map layer';
+            snapshotUndo();
             if (selectedLocation) {
               setExtensions((prev) => {
                 const flm = { ...prev.featureLayerMap };
@@ -3043,6 +3044,7 @@ function FieldAtlasWorkspace() {
                 else delete flm[selectedLocation.id];
                 return { ...prev, featureLayerMap: flm };
               });
+              pushHistory(selectedLocation.id, 'layer_changed', `Moved to "${targetName}"`);
               showToast(`Moved to "${targetName}".`, 'success');
             } else if (selectedVector) {
               setExtensions((prev) => ({
@@ -3051,6 +3053,7 @@ function FieldAtlasWorkspace() {
                   v.id === selectedVector.id ? { ...v, layerId: lid } : v,
                 ),
               }));
+              pushHistory(selectedVector.id, 'layer_changed', `Moved to "${targetName}"`);
               showToast(`Moved to "${targetName}".`, 'success');
             }
           }}
@@ -3232,6 +3235,53 @@ function FieldAtlasWorkspace() {
             onOpenStyleForLayer={(layerId) => {
               setStyleTargetLayerId(layerId);
               openWindow('style');
+            }}
+            onMoveFeaturesToLayer={(payload, targetLayerId) => {
+              if (!canEditActiveProject) {
+                showToast('View-only mode: items cannot be moved.', 'info');
+                return;
+              }
+              const targetLayer = mapLayers.find(
+                (layer) => layer.id === targetLayerId && !layer.isGroup && !layer.locked,
+              );
+              if (!targetLayer) {
+                showToast('Choose an unlocked layer as the destination.', 'error');
+                return;
+              }
+              const locationIds = payload.locationIds.filter(
+                (id) => extensions.featureLayerMap[id] !== targetLayerId,
+              );
+              const vectorIds = payload.vectorIds.filter(
+                (id) => mapVectors.some((vector) => vector.id === id && vector.layerId !== targetLayerId),
+              );
+              const movedCount = locationIds.length + vectorIds.length;
+              if (movedCount === 0) {
+                showToast(`Already in "${targetLayer.name}".`, 'info');
+                return;
+              }
+              snapshotUndo();
+              setExtensions((prev) => {
+                const featureLayerMap = { ...prev.featureLayerMap };
+                locationIds.forEach((id) => {
+                  featureLayerMap[id] = targetLayerId;
+                });
+                const vectorIdSet = new Set(vectorIds);
+                return {
+                  ...prev,
+                  featureLayerMap,
+                  vectorFeatures: prev.vectorFeatures.map((vector) =>
+                    vectorIdSet.has(vector.id)
+                      ? { ...vector, layerId: targetLayerId, updatedAt: new Date().toISOString() }
+                      : vector,
+                  ),
+                };
+              });
+              locationIds.forEach((id) => pushHistory(id, 'layer_changed', `Moved to "${targetLayer.name}"`));
+              vectorIds.forEach((id) => pushHistory(id, 'layer_changed', `Moved to "${targetLayer.name}"`));
+              showToast(
+                `Moved ${movedCount} ${movedCount === 1 ? 'item' : 'items'} to "${targetLayer.name}".`,
+                'success',
+              );
             }}
             onImportToLayer={(lid) => {
               if (!canEditActiveProject) return;
@@ -3461,6 +3511,7 @@ function FieldAtlasWorkspace() {
                 const targetName = lid
                   ? mapLayers.find((l) => l.id === lid)?.name || 'layer'
                   : 'Default map layer';
+                snapshotUndo();
                 if (selectedLocation) {
                   setExtensions((prev) => {
                     const flm = { ...prev.featureLayerMap };
@@ -3468,6 +3519,7 @@ function FieldAtlasWorkspace() {
                     else delete flm[selectedLocation.id];
                     return { ...prev, featureLayerMap: flm };
                   });
+                  pushHistory(selectedLocation.id, 'layer_changed', `Moved to "${targetName}"`);
                   showToast(`Moved "${selectedLocation.name}" to "${targetName}".`, 'success');
                 } else if (selectedVector) {
                   setExtensions((prev) => ({
@@ -3476,6 +3528,7 @@ function FieldAtlasWorkspace() {
                       v.id === selectedVector.id ? { ...v, layerId: lid } : v,
                     ),
                   }));
+                  pushHistory(selectedVector.id, 'layer_changed', `Moved to "${targetName}"`);
                   showToast(`Moved "${selectedVector.name}" to "${targetName}".`, 'success');
                 }
               }}

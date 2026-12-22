@@ -82,6 +82,17 @@ test('resolveFeatureStyle applies uniform and rule-based overrides cleanly', () 
   assert.equal(styled.size, 34);
 });
 
+test('resolveFeatureStyle uses the layer appearance for sequence mode', () => {
+  const styled = resolveFeatureStyle(
+    { color: '#000000', icon: 'map-pin', size: 28, opacity: 1 },
+    { ...DEFAULT_LAYER_STYLE, mode: 'sequence', color: '#2563EB', icon: 'star', markerSize: 36 },
+    {},
+  );
+  assert.equal(styled.color, '#2563EB');
+  assert.equal(styled.icon, 'star');
+  assert.equal(styled.size, 36);
+});
+
 test('formatCustomFieldValue formats currency and booleans neatly', () => {
   assert.equal(formatCustomFieldValue(schema[1], 1250.5), 'USD 1,250.50');
   assert.equal(

@@ -162,6 +162,7 @@ export function createPinSvgMarkup(
   opacity = 1,
   customIconDataUrl?: string,
   labelText?: string,
+  sequenceBadge?: number,
 ): string {
   const safeColor = /^#[0-9A-Fa-f]{6}$/.test(color) ? color : '#0F766E';
   const clamped = Math.max(8, Math.min(56, Math.round(sizePx)));
@@ -169,11 +170,16 @@ export function createPinSvgMarkup(
   const labelHtml = labelText
     ? `<span class="fieldatlas-marker-label" style="position:absolute;top:${clamped + 1}px;left:50%;transform:translateX(-50%);">${labelText.replace(/[<>&"]/g, '')}</span>`
     : '';
+  const sequenceHtml =
+    typeof sequenceBadge === 'number' && Number.isFinite(sequenceBadge)
+      ? `<span aria-hidden="true" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#FFFFFF;font-family:var(--font-mono);font-size:${Math.max(9, Math.round(clamped * 0.34))}px;font-weight:800;line-height:1;text-shadow:0 1px 2px rgba(15,23,42,0.55);pointer-events:none;">${Math.max(1, Math.round(sequenceBadge))}</span>`
+      : '';
 
   if (customIconDataUrl && /^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,/i.test(customIconDataUrl)) {
     const ring = isSelected ? `box-shadow:0 0 0 3px ${safeColor}66,0 2px 6px rgba(15,23,42,0.34);` : 'box-shadow:0 2px 5px rgba(15,23,42,0.3);';
     return `<div class="fieldatlas-pin${isSelected ? ' is-selected' : ''}" style="position:relative;width:${clamped}px;height:${clamped}px;display:flex;align-items:center;justify-content:center;opacity:${safeOpacity};">
       <img src="${customIconDataUrl}" alt="" style="width:${clamped}px;height:${clamped}px;border-radius:8px;object-fit:cover;border:2px solid #FFFFFF;${ring}" />
+      ${sequenceHtml}
       ${labelHtml}
     </div>`;
   }
@@ -190,6 +196,7 @@ export function createPinSvgMarkup(
       ${halo}
       ${shape}
     </svg>
+    ${sequenceHtml}
     ${labelHtml}
   </div>`;
 }

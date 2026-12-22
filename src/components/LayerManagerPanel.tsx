@@ -27,6 +27,11 @@ import {
   isDescendantLayer,
   normalizeMapLayers,
 } from '../utils/layerOps';
+import {
+  FEATURE_LAYER_DRAG_TYPE,
+  FeatureLayerDragPayload,
+  parseFeatureLayerDragPayload,
+} from '../utils/featureLayerDrag';
 
 interface LayerManagerPanelProps {
   mapId: string;
@@ -47,6 +52,7 @@ interface LayerManagerPanelProps {
   onDuplicateLayer: (layerId: string) => void;
   onDeleteLayer: (layerId: string) => void;
   onOpenStyleForLayer: (layerId: string) => void;
+  onMoveFeaturesToLayer: (payload: FeatureLayerDragPayload, layerId: string) => void;
   onImportToLayer: (layerId: string | null) => void;
   onExportLayer: (layerId: string | null) => void;
 }
@@ -71,6 +77,7 @@ export function LayerManagerPanel({
   onDuplicateLayer,
   onDeleteLayer,
   onOpenStyleForLayer,
+  onMoveFeaturesToLayer,
   onImportToLayer,
   onExportLayer,
 }: LayerManagerPanelProps) {
@@ -85,6 +92,7 @@ export function LayerManagerPanel({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropHint, setDropHint] = useState<DropHint>(null);
   const [dropRootActive, setDropRootActive] = useState(false);
+  const [featureDropTargetId, setFeatureDropTargetId] = useState<string | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
   const normalizedLayers = useMemo(() => normalizeMapLayers(layers), [layers]);
@@ -156,6 +164,7 @@ export function LayerManagerPanel({
     setDraggingId(null);
     setDropHint(null);
     setDropRootActive(false);
+    setFeatureDropTargetId(null);
   };
 
   const renderLayerRow = (
@@ -173,6 +182,7 @@ export function LayerManagerPanel({
       dropHint?.targetId === layer.id && dropHint.position === 'before';
     const isDropInside =
       dropHint?.targetId === layer.id && dropHint.position === 'inside';
+    const isFeatureDropTarget = featureDropTargetId === layer.id;
     const isMenuOpen = openMenuId === layer.id;
 
     const validMoveFolders = groups.filter(
@@ -194,6 +204,15 @@ export function LayerManagerPanel({
           }}
           onDragEnd={clearDragState}
           onDragOver={(e) => {
+            const isFeatureDrag = Array.from(e.dataTransfer.types).includes(FEATURE_LAYER_DRAG_TYPE);
+            if (isFeatureDrag) {
+              if (layer.isGroup || layer.locked) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              setFeatureDropTargetId(layer.id);
+              setDropHint(null);
+              return;
+            }
             if (!draggingId || draggingId === layer.id) return;
             if (isDescendantLayer(normalizedLayers, draggingId, layer.id)) return;
             e.preventDefault();
@@ -208,10 +227,21 @@ export function LayerManagerPanel({
           }}
           onDragLeave={() => {
             if (dropHint?.targetId === layer.id) setDropHint(null);
+            if (featureDropTargetId === layer.id) setFeatureDropTargetId(null);
           }}
           onDrop={(e) => {
             e.preventDefault();
             e.stopPropagation();
+            const featurePayload = parseFeatureLayerDragPayload(
+              e.dataTransfer.getData(FEATURE_LAYER_DRAG_TYPE),
+            );
+            if (featurePayload) {
+              if (!layer.isGroup && !layer.locked) {
+                onMoveFeaturesToLayer(featurePayload, layer.id);
+              }
+              clearDragState();
+              return;
+            }
             const sourceId = e.dataTransfer.getData('text/plain') || draggingId;
             if (!sourceId || sourceId === layer.id) {
               clearDragState();
@@ -239,6 +269,8 @@ export function LayerManagerPanel({
           } ${
             isDropInside
               ? 'bg-teal-500/20 dark:bg-teal-400/20 ring-1 ring-inset ring-teal-500'
+              : isFeatureDropTarget
+                ? 'bg-teal-500/20 dark:bg-teal-400/20 ring-2 ring-inset ring-teal-500'
               : isActive
                 ? 'bg-teal-500/12 dark:bg-teal-400/15'
                 : 'hover:bg-slate-900/5 dark:hover:bg-white/5'
@@ -373,6 +405,11 @@ export function LayerManagerPanel({
               <MoreVertical className="w-3.5 h-3.5" />
             </button>
           </div>
+          {isFeatureDropTarget && (
+            <span className="text-[10px] font-semibold text-teal-700 dark:text-teal-300 shrink-0">
+              Drop to move
+            </span>
+          )}
         </div>
 
         {isMenuOpen && (
@@ -543,6 +580,10 @@ export function LayerManagerPanel({
           </button>
         </div>
       </div>
+
+      <p className="px-3 py-1.5 border-b border-slate-900/5 dark:border-white/5 text-[10px] leading-snug text-slate-500 dark:text-slate-400 shrink-0">
+        Drag a layer by its grip to reorder it. Drag the grip in a selected item&apos;s pop-up onto an unlocked layer to move that item.
+      </p>
 
       <div className="flex-1 overflow-y-auto min-h-0">
         <button

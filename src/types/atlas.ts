@@ -187,7 +187,12 @@ export interface StyleRule {
 }
 
 export interface LayerStyleConfig {
-  mode: 'uniform' | 'rule_based' | 'individual';
+  /**
+   * `sequence` keeps the layer appearance but adds stable numbered badges to
+   * its point markers.  It is intentionally a layer-level option so existing
+   * per-feature style overrides remain untouched.
+   */
+  mode: 'uniform' | 'rule_based' | 'individual' | 'sequence';
   color: string;
   icon: CategoryIconKey;
   customIconDataUrl?: string;

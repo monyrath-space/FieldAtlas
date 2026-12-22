@@ -164,7 +164,8 @@ export function DynamicFeatureForm({
   };
 
   const selectedLayerObj = layerId ? nonGroupLayers.find((l) => l.id === layerId) : undefined;
-  const layerUsesUniformStyle = selectedLayerObj?.style?.mode === 'uniform';
+  const layerUsesUniformStyle =
+    selectedLayerObj?.style?.mode === 'uniform' || selectedLayerObj?.style?.mode === 'sequence';
 
   return (
     <>
@@ -269,7 +270,7 @@ export function DynamicFeatureForm({
 
         {layerUsesUniformStyle && selectedLayerObj && (
           <p className="text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-500/12 border border-amber-500/25 text-amber-800 dark:text-amber-200 leading-snug">
-            &ldquo;{selectedLayerObj.name}&rdquo; uses Uniform style, so its layer color and icon will override this pin&apos;s individual style.
+            &ldquo;{selectedLayerObj.name}&rdquo; uses {selectedLayerObj.style?.mode === 'sequence' ? 'Sequence of numbers' : 'Uniform style'}, so its layer color and icon will override this pin&apos;s individual style.
           </p>
         )}
 

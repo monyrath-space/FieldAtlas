@@ -52,7 +52,8 @@ export function StyleCustomizerPanel({
   const selectedLayer = selectedFeatureLayerId
     ? nonGroupLayers.find((l) => l.id === selectedFeatureLayerId) || null
     : null;
-  const selectedInUniformLayer = selectedLayer?.style?.mode === 'uniform';
+  const selectedInUniformLayer =
+    selectedLayer?.style?.mode === 'uniform' || selectedLayer?.style?.mode === 'sequence';
   const style: LayerStyleConfig = activeLayer?.style || {
     ...DEFAULT_LAYER_STYLE,
     color: activeLayer?.color || DEFAULT_LAYER_STYLE.color,
@@ -116,7 +117,7 @@ export function StyleCustomizerPanel({
           {selectedInUniformLayer && selectedLayer && (
             <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/12 border border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
               <span className="leading-snug">
-                &ldquo;{selectedLayer.name}&rdquo; uses Uniform style.
+                &ldquo;{selectedLayer.name}&rdquo; uses {selectedLayer.style?.mode === 'sequence' ? 'Sequence of numbers' : 'Uniform style'}.
               </span>
               <button
                 type="button"
@@ -239,6 +240,8 @@ export function StyleCustomizerPanel({
               <p className="text-[10px] text-slate-500 dark:text-slate-400">
                 {style.mode === 'uniform'
                   ? 'Uniform layer style'
+                  : style.mode === 'sequence'
+                    ? 'Stable numbered markers'
                   : style.mode === 'rule_based'
                     ? `${style.rules.length} active rules`
                     : 'Individual feature styles'}
@@ -250,8 +253,10 @@ export function StyleCustomizerPanel({
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-1">
-            {(['individual', 'uniform', 'rule_based'] as LayerStyleConfig['mode'][]).map((mode) => (
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Group places by</p>
+            <div className="grid grid-cols-2 gap-1">
+            {(['uniform', 'sequence', 'individual', 'rule_based'] as LayerStyleConfig['mode'][]).map((mode) => (
               <button
                 key={mode}
                 type="button"
@@ -262,9 +267,25 @@ export function StyleCustomizerPanel({
                     : 'border-slate-300/80 dark:border-slate-600 hover:bg-slate-900/5 dark:hover:bg-white/10'
                 }`}
               >
-                {mode === 'individual' ? 'Individual' : mode === 'uniform' ? 'Uniform' : 'By rule'}
+                {mode === 'uniform'
+                  ? 'Uniform style'
+                  : mode === 'sequence'
+                    ? 'Sequence of numbers'
+                    : mode === 'individual'
+                      ? 'Individual styles'
+                      : 'By rule'}
               </button>
             ))}
+            </div>
+            <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+              {style.mode === 'sequence'
+                ? 'Numbers are assigned by name within this layer and stay stable while you pan or zoom.'
+                : style.mode === 'individual'
+                  ? 'Each feature keeps its own color, icon, size, and label settings.'
+                  : style.mode === 'uniform'
+                    ? 'One color, icon, size, and label setup is applied to every feature in this layer.'
+                    : 'Apply styles from values in your custom fields.'}
+            </p>
           </div>
 
           <div className="space-y-1.5">

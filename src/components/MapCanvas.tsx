@@ -186,6 +186,31 @@ export function MapCanvas({
     () => locations.filter((loc) => !isLayerHidden(featureLayerMap[loc.id])),
     [locations, layers, featureLayerMap],
   );
+  // Stable per-layer numbering for the "Sequence of numbers" style.  The
+  // sequence is calculated from the full loaded layer, not the viewport, so
+  // a marker does not change number while a user pans or zooms the map.
+  const sequenceByLocationId = useMemo(() => {
+    const next = new Map<string, number>();
+    const grouped = new Map<string, LocationRecord[]>();
+    locations.forEach((loc) => {
+      const layerId = featureLayerMap[loc.id];
+      if (layerId && layerById.get(layerId)?.style?.mode === 'sequence') {
+        const members = grouped.get(layerId) || [];
+        members.push(loc);
+        grouped.set(layerId, members);
+      }
+    });
+    grouped.forEach((members) => {
+      members
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) ||
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.id.localeCompare(b.id),
+        )
+        .forEach((loc, index) => next.set(loc.id, index + 1));
+    });
+    return next;
+  }, [locations, featureLayerMap, layerById]);
   visibleCountRef.current = visibleLocations.length;
 
   // Higher rank (further down in layer list) draws first so rank 0 sits visually on top
@@ -758,6 +783,7 @@ export function MapCanvas({
             resolved.opacity,
             resolved.customIconDataUrl,
             showLabel ? loc.name : undefined,
+          sequenceByLocationId.get(loc.id),
           ),
           iconSize: [sizePx, sizePx],
           iconAnchor: [sizePx / 2, sizePx / 2],
@@ -817,6 +843,7 @@ export function MapCanvas({
     featureLayerMap,
     featureCustomFields,
     featureIcons,
+    sequenceByLocationId,
     selectedLocationId,
     currentZoom,
     cullTick,

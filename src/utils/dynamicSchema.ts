@@ -141,7 +141,7 @@ export function resolveFeatureStyle(
     };
   }
 
-  if (style.mode === 'uniform') {
+  if (style.mode === 'uniform' || style.mode === 'sequence') {
     return {
       color: style.color,
       icon: style.icon,

@@ -6,6 +6,7 @@ import {
   Crosshair,
   ExternalLink,
   FolderInput,
+  GripVertical,
   History,
   Maximize2,
   Palette,
@@ -31,6 +32,10 @@ import {
   formatArea,
   formatDistance,
 } from '../utils/geometryMath';
+import {
+  FEATURE_LAYER_DRAG_TYPE,
+  serializeFeatureLayerDragPayload,
+} from '../utils/featureLayerDrag';
 
 interface ContextualPopupProps {
   location: LocationRecord | null;
@@ -127,6 +132,20 @@ export function ContextualPopup({
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  const handleFeatureDragStart = (event: React.DragEvent<HTMLButtonElement>) => {
+    if (isLocked) return;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData(
+      FEATURE_LAYER_DRAG_TYPE,
+      serializeFeatureLayerDragPayload({
+        locationIds: location ? [location.id] : [],
+        vectorIds: vectorFeature ? [vectorFeature.id] : [],
+        label: title,
+      }),
+    );
+    event.dataTransfer.setData('text/plain', title);
   };
 
   const commitRename = () => {
@@ -382,6 +401,18 @@ export function ContextualPopup({
               className="p-1.5 rounded-lg text-slate-700 hover:text-teal-700 hover:bg-teal-500/10 dark:text-slate-200 dark:hover:text-teal-400 cursor-pointer"
             >
               <FolderInput className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {!isLocked && (
+            <button
+              type="button"
+              draggable
+              onDragStart={handleFeatureDragStart}
+              title="Drag this item onto a layer in the Layers panel"
+              aria-label="Drag to a layer"
+              className="p-1.5 rounded-lg text-slate-700 hover:text-teal-700 hover:bg-teal-500/10 dark:text-slate-200 dark:hover:text-teal-400 cursor-grab active:cursor-grabbing"
+            >
+              <GripVertical className="w-3.5 h-3.5" />
             </button>
           )}
           <a
