@@ -1,4 +1,4 @@
-import { MapLayer } from '../types/atlas';
+import { CategoryIconKey, DEFAULT_LAYER_STYLE, MapLayer } from '../types/atlas';
 
 /** Resolve a valid parent group ID within the same map, preventing dangling refs and cycles */
 export function resolveValidParentId(
@@ -240,4 +240,167 @@ export function getLayerVisualRanks(layers: MapLayer[]): Map<string, number> {
   };
   visit(null);
   return ranks;
+}
+
+/**
+ * Resolves or creates MapLayer records (including parent folder groups when names contain " / ")
+ * for every imported layer path — preserving empty layers, visibility, order, colors, and icons.
+ */
+export function resolveOrCreateLayerHierarchy(params: {
+  mapId: string;
+  existingLayers: MapLayer[];
+  layerNames: string[];
+  layerVisibility?: Record<string, boolean>;
+  sampleStyleByKey?: Map<string, { color?: string; icon?: CategoryIconKey }>;
+  idFactory: () => string;
+  nowIso: string;
+}): {
+  createdLayers: MapLayer[];
+  layerIdByPath: Map<string, string>;
+} {
+  const {
+    mapId,
+    existingLayers,
+    layerNames,
+    layerVisibility = {},
+    sampleStyleByKey,
+    idFactory,
+    nowIso,
+  } = params;
+
+  const mapExisting = existingLayers.filter((l) => l.mapId === mapId);
+  const byId = new Map(mapExisting.map((l) => [l.id, l]));
+  const allByPath = new Map<string, MapLayer>();
+  const leafByPath = new Map<string, MapLayer>();
+
+  const buildPath = (layer: MapLayer): string => {
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    let cur: MapLayer | undefined = layer;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (cur.name.trim()) parts.unshift(cur.name.trim());
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    return parts.join(' / ');
+  };
+
+  for (const layer of mapExisting) {
+    const pathKey = buildPath(layer).toLowerCase();
+    if (pathKey) {
+      allByPath.set(pathKey, layer);
+      if (!layer.isGroup) leafByPath.set(pathKey, layer);
+    }
+  }
+
+  const createdLayers: MapLayer[] = [];
+  const layerIdByPath = new Map<string, string>();
+  const nextOrderByParent = new Map<string | null, number>();
+
+  const getNextOrder = (parentId: string | null): number => {
+    if (nextOrderByParent.has(parentId)) {
+      const val = nextOrderByParent.get(parentId)!;
+      nextOrderByParent.set(parentId, val + 1);
+      return val;
+    }
+    const existingSibs = [...mapExisting, ...createdLayers].filter((l) => l.parentId === parentId);
+    const start = existingSibs.length > 0 ? Math.max(...existingSibs.map((l) => l.order)) + 1 : 0;
+    nextOrderByParent.set(parentId, start + 1);
+    return start;
+  };
+
+  const ensureGroup = (segments: string[]): string => {
+    const path = segments.join(' / ');
+    const pathKey = path.toLowerCase();
+    const existingGroup = allByPath.get(pathKey);
+    if (existingGroup?.isGroup) return existingGroup.id;
+
+    const parentId = segments.length > 1 ? ensureGroup(segments.slice(0, -1)) : null;
+    const name = segments[segments.length - 1];
+    const id = idFactory();
+    const groupLayer: MapLayer = {
+      id,
+      mapId,
+      name,
+      parentId,
+      isGroup: true,
+      collapsed: false,
+      visible: layerVisibility[path] ?? true,
+      locked: false,
+      order: getNextOrder(parentId),
+      color: '#475569',
+      icon: 'map-pin',
+      style: { ...DEFAULT_LAYER_STYLE },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    createdLayers.push(groupLayer);
+    allByPath.set(pathKey, groupLayer);
+    return id;
+  };
+
+  const seenInputKeys = new Set<string>();
+  for (const rawPath of layerNames) {
+    const segments = rawPath
+      .split(/\s+\/\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (segments.length === 0) continue;
+
+    const normalizedPath = segments.join(' / ');
+    const rawKey = rawPath.trim().toLowerCase();
+    const pathKey = normalizedPath.toLowerCase();
+    if (seenInputKeys.has(pathKey)) {
+      const existingId = layerIdByPath.get(pathKey);
+      if (existingId && rawKey !== pathKey) layerIdByPath.set(rawKey, existingId);
+      continue;
+    }
+    seenInputKeys.add(pathKey);
+
+    const existingLeaf = leafByPath.get(pathKey);
+    if (existingLeaf) {
+      layerIdByPath.set(pathKey, existingLeaf.id);
+      if (rawKey !== pathKey) layerIdByPath.set(rawKey, existingLeaf.id);
+      continue;
+    }
+
+    const parentId = segments.length > 1 ? ensureGroup(segments.slice(0, -1)) : null;
+    const sample = sampleStyleByKey?.get(rawKey) || sampleStyleByKey?.get(pathKey);
+    const layerColor = sample?.color || '#0F766E';
+    const layerIcon: CategoryIconKey = sample?.icon || 'map-pin';
+    const leafName = segments[segments.length - 1];
+    const vis =
+      layerVisibility[rawPath] ??
+      layerVisibility[normalizedPath] ??
+      true;
+
+    const id = idFactory();
+    const leafLayer: MapLayer = {
+      id,
+      mapId,
+      name: leafName,
+      parentId,
+      isGroup: false,
+      visible: vis,
+      locked: false,
+      order: getNextOrder(parentId),
+      color: layerColor,
+      icon: layerIcon,
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        mode: 'individual',
+        color: layerColor,
+        icon: layerIcon,
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    createdLayers.push(leafLayer);
+    allByPath.set(pathKey, leafLayer);
+    leafByPath.set(pathKey, leafLayer);
+    layerIdByPath.set(pathKey, id);
+    if (rawKey !== pathKey) layerIdByPath.set(rawKey, id);
+  }
+
+  return { createdLayers, layerIdByPath };
 }

@@ -41,6 +41,10 @@ import {
   normalizeCollaborators,
   normalizeEmail,
 } from '../utils/projectAccess';
+import {
+  buildProjectExtensionsPayload,
+  resolveLoadedExtensions,
+} from '../utils/extensionsSync';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { idbDeletePhoto, idbGetAllPhotos, idbGetPhoto, idbSavePhoto } from './photoCache';
 import {
@@ -828,23 +832,33 @@ export async function loadProjectDataLazy(
 ): Promise<{
   locations: LocationRecord[];
   extensions: WorkspaceExtensionsState;
+  extensionsReadFailed?: boolean;
 }> {
   const locsPath = `projects/${projectId}/locations`;
   const extPath = `projects/${projectId}/extensions/workspace`;
 
   let locations: LocationRecord[] = [];
   let extensions: WorkspaceExtensionsState = { ...EMPTY_EXTENSIONS };
+  let extensionsReadFailed = false;
 
   try {
+    let extReadError: unknown = null;
     const [locsSnap, extSnap] = await Promise.all([
       getDocs(query(collection(db, locsPath), limit(10000))),
-      getDoc(doc(db, extPath)).catch(() => null),
+      getDoc(doc(db, extPath)).catch((err) => {
+        extReadError = err;
+        return null;
+      }),
     ]);
 
     locations = locsSnap.docs.map((d) => normalizeLocation(d.id, projectId, d.data()));
-    if (extSnap && extSnap.exists()) {
+    let remoteExtensions: WorkspaceExtensionsState | null = null;
+    if (extReadError) {
+      extensionsReadFailed = true;
+      console.error(`[FieldAtlas] Failed to read extensions for ${projectId}:`, extReadError);
+    } else if (extSnap && extSnap.exists()) {
       const ed = extSnap.data();
-      extensions = {
+      remoteExtensions = {
         layers: Array.isArray(ed.layers) ? ed.layers : [],
         featureLayerMap:
           ed.featureLayerMap && typeof ed.featureLayerMap === 'object' ? ed.featureLayerMap : {},
@@ -860,17 +874,35 @@ export async function loadProjectDataLazy(
         history: Array.isArray(ed.history) ? ed.history : [],
         attachments: [],
       };
+    } else {
+      remoteExtensions = { ...EMPTY_EXTENSIONS };
     }
-    saveProjectCache(projectId, locations, extensions, projectVersion);
+
+    const cached = extensionsReadFailed ? await loadProjectCacheAsync(projectId) : null;
+    const resolved = resolveLoadedExtensions({
+      remoteExtensions,
+      remoteReadFailed: extensionsReadFailed,
+      cachedExtensions: cached?.extensions ?? null,
+      emptyExtensions: EMPTY_EXTENSIONS,
+    });
+    extensions = resolved.extensions;
+
+    if (resolved.shouldWriteCache) {
+      saveProjectCache(projectId, locations, extensions, projectVersion);
+    }
   } catch (err) {
     const cached = await loadProjectCacheAsync(projectId);
     if (cached) {
-      return { locations: cached.locations, extensions: cached.extensions };
+      return {
+        locations: cached.locations,
+        extensions: cached.extensions,
+        extensionsReadFailed: true,
+      };
     }
     handleFirestoreError(err, OperationType.LIST, locsPath);
   }
 
-  return { locations, extensions };
+  return { locations, extensions, extensionsReadFailed };
 }
 
 export async function createProjectRecord(params: {
@@ -1206,10 +1238,25 @@ export async function createProjectBackupSnapshot(params: {
   prefetchedExtensions?: WorkspaceExtensionsState;
 }): Promise<ProjectBackupSnapshot | null> {
   const { project, reason, actor } = params;
-  const loaded =
-    params.prefetchedLocations && params.prefetchedExtensions
-      ? { locations: params.prefetchedLocations, extensions: params.prefetchedExtensions }
-      : await loadProjectDataLazy(project.id);
+  let loaded: { locations: LocationRecord[]; extensions: WorkspaceExtensionsState };
+
+  if (params.prefetchedLocations && params.prefetchedExtensions) {
+    loaded = { locations: params.prefetchedLocations, extensions: params.prefetchedExtensions };
+  } else {
+    try {
+      const parentSnap = await getDoc(doc(db, `projects/${project.id}`));
+      if (!parentSnap.exists()) {
+        return null;
+      }
+      loaded = await loadProjectDataLazy(project.id);
+    } catch (err) {
+      if (reason === 'before_delete') {
+        console.warn(`[FieldAtlas] Skipping pre-delete backup snapshot for ${project.id}:`, err);
+        return null;
+      }
+      throw err;
+    }
+  }
 
   const compactPayload = {
     project,
@@ -1281,13 +1328,33 @@ export async function trashOrRestoreProject(
   actor: { uid: string; email: string; name: string },
   isAdminAction = false,
 ): Promise<ProjectRecord> {
+  const path = `projects/${project.id}`;
+  let exists = true;
+  try {
+    const snap = await getDoc(doc(db, path));
+    exists = snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    clearProjectCache(project.id);
+    const missingErr = new Error('PROJECT_NOT_FOUND');
+    missingErr.name = 'ProjectNotFoundError';
+    throw missingErr;
+  }
+
   if (deletedAt) {
-    // Auto-create recoverable backup snapshot before trashing
-    await createProjectBackupSnapshot({
-      project,
-      reason: 'before_delete',
-      actor: { uid: actor.uid, email: actor.email },
-    });
+    // Auto-create recoverable backup snapshot before trashing (best-effort so trash is never blocked)
+    try {
+      await createProjectBackupSnapshot({
+        project,
+        reason: 'before_delete',
+        actor: { uid: actor.uid, email: actor.email },
+      });
+    } catch (err) {
+      console.warn(`[FieldAtlas] Pre-trash backup snapshot skipped for ${project.id}:`, err);
+    }
   }
 
   const updated: ProjectRecord = {
@@ -1297,7 +1364,6 @@ export async function trashOrRestoreProject(
     updatedAt: new Date().toISOString(),
   };
 
-  const path = `projects/${project.id}`;
   try {
     await updateDoc(doc(db, path), {
       deletedAt,
@@ -1347,14 +1413,28 @@ export async function deleteProjectPermanently(
   project: ProjectRecord,
   actor: { uid: string; email: string; name: string },
 ): Promise<void> {
-  // Always take a final recovery backup snapshot before permanent delete
-  await createProjectBackupSnapshot({
-    project,
-    reason: 'before_delete',
-    actor: { uid: actor.uid, email: actor.email },
-  });
-
   const projectPath = `projects/${project.id}`;
+  try {
+    const snap = await getDoc(doc(db, projectPath));
+    if (!snap.exists()) {
+      clearProjectCache(project.id);
+      return;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, projectPath);
+  }
+
+  // Always take a best-effort recovery backup snapshot before permanent delete
+  try {
+    await createProjectBackupSnapshot({
+      project,
+      reason: 'before_delete',
+      actor: { uid: actor.uid, email: actor.email },
+    });
+  } catch (err) {
+    console.warn(`[FieldAtlas] Pre-delete backup snapshot skipped for ${project.id}:`, err);
+  }
+
   try {
     const [locsSnap, photosSnap] = await Promise.all([
       getDocs(query(collection(db, `${projectPath}/locations`), limit(5000))),
@@ -1502,26 +1582,40 @@ export async function projectClearAllLocations(
   }
 }
 
+export async function cleanupOrphanedEmptyProject(projectId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, `projects/${projectId}/extensions/workspace`)).catch(() => {});
+    await deleteDoc(doc(db, `projects/${projectId}`));
+    clearProjectCache(projectId);
+  } catch {
+    // Best-effort cleanup so a failed import does not leave an empty duplicate project behind
+  }
+}
+
 export async function projectSaveExtensions(
   projectId: string,
   ext: WorkspaceExtensionsState,
-): Promise<void> {
+): Promise<{ byteSize: number; trimmedHistoryCount: number }> {
   const path = `projects/${projectId}/extensions/workspace`;
+  const built = buildProjectExtensionsPayload(projectId, ext);
+  if (built.exceedsLimit) {
+    const mb = (built.byteSize / (1024 * 1024)).toFixed(2);
+    throw new Error(
+      `Layers and field data (${mb} MB) exceed the 1 MB cloud sync limit. Export a JSON backup first, then remove large custom icons or unused custom fields.`,
+    );
+  }
   try {
     await setDoc(doc(db, path), {
-      projectId,
-      layers: (ext.layers || []).filter((l) => l.mapId === projectId).slice(0, 200),
-      featureLayerMap: ext.featureLayerMap || {},
-      featureCustomFields: ext.featureCustomFields || {},
-      featureIcons: ext.featureIcons || {},
-      formSchemas: (ext.formSchemas || []).filter((s) => s.mapId === projectId).slice(0, 100),
-      formTemplates: (ext.formTemplates || []).slice(0, 50),
-      vectorFeatures: (ext.vectorFeatures || []).filter((v) => v.mapId === projectId).slice(0, 500),
-      history: (ext.history || []).filter((h) => h.mapId === projectId).slice(0, 200),
+      ...built.payload,
       updatedAt: serverTimestamp(),
     });
-  } catch {
-    // Offline/permission guarded
+    return {
+      byteSize: built.byteSize,
+      trimmedHistoryCount: built.trimmedHistoryCount,
+    };
+  } catch (err) {
+    console.error(`[FieldAtlas] Failed to save extensions for ${projectId} (${built.byteSize} bytes):`, err);
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 

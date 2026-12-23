@@ -37,8 +37,17 @@ async function driveFetch(
     },
   });
   if (res.status === 401) {
-    clearDriveAccessToken();
+    clearDriveAccessToken('expired');
     throw new DriveAuthError();
+  }
+  if (res.status === 403) {
+    const preview = await res.clone().text().catch(() => '');
+    if (/insufficient|scope|permission|unauthorized/i.test(preview)) {
+      clearDriveAccessToken('missing_scope');
+      throw new DriveAuthError(
+        'Google Drive permission is missing or expired. Please reconnect Google Drive and allow access.',
+      );
+    }
   }
   return res;
 }

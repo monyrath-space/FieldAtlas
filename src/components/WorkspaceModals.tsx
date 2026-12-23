@@ -405,6 +405,7 @@ export function AccountModal({
   offlineModePref,
   pendingSyncCount,
   driveConnected,
+  driveStatus,
   onToggleOfflineMode,
   onSyncNow,
   onConnectDrive,
@@ -426,6 +427,7 @@ export function AccountModal({
   offlineModePref: boolean;
   pendingSyncCount: number;
   driveConnected: boolean;
+  driveStatus?: import('../utils/driveStatus').DriveStatusSnapshot;
   onToggleOfflineMode: (offline: boolean) => void;
   onSyncNow: () => Promise<void>;
   onConnectDrive: () => Promise<void>;
@@ -441,6 +443,7 @@ export function AccountModal({
   onClose: () => void;
 }) {
   const [connectingDrive, setConnectingDrive] = useState(false);
+  const [driveConnectError, setDriveConnectError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
   const effectivelyOffline = !isOnline || offlineModePref;
@@ -561,19 +564,48 @@ export function AccountModal({
           </div>
 
           <div className="pt-3 border-t border-slate-900/10 dark:border-white/10 space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-semibold">Google Drive</span>
-              <span className={`text-[11px] font-medium ${driveConnected ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`}>
-                {driveConnected ? 'Connected' : 'Not connected'}
+              <span
+                className={`text-[11px] font-medium ${
+                  driveStatus?.status === 'connected'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : driveStatus?.status === 'expiring_soon'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : driveStatus?.status === 'expired'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : driveConnected
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {driveStatus?.label || (driveConnected ? 'Connected' : 'Not connected')}
               </span>
             </div>
+            {driveStatus && driveStatus.status !== 'connected' && (
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                {driveStatus.detail}
+              </p>
+            )}
+            {driveConnectError && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 leading-snug" role="alert">
+                {driveConnectError}
+              </p>
+            )}
             <button
               type="button"
               disabled={!isOnline || connectingDrive}
               onClick={async () => {
                 setConnectingDrive(true);
+                setDriveConnectError(null);
                 try {
                   await onConnectDrive();
+                } catch (err) {
+                  setDriveConnectError(
+                    err instanceof Error
+                      ? err.message
+                      : 'Could not connect Google Drive. Please allow pop-ups and try again.',
+                  );
                 } finally {
                   setConnectingDrive(false);
                 }
@@ -583,9 +615,13 @@ export function AccountModal({
               <Cloud className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
               {connectingDrive
                 ? 'Connecting…'
-                : driveConnected
+                : driveStatus?.status === 'expired'
                   ? 'Reconnect Google Drive'
-                  : 'Connect Google Drive'}
+                  : driveStatus?.status === 'expiring_soon'
+                    ? 'Refresh Drive connection'
+                    : driveConnected
+                      ? 'Reconnect Google Drive'
+                      : 'Connect Google Drive'}
             </button>
           </div>
 

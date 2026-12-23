@@ -1,4 +1,4 @@
-import { ChangeEvent, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -36,7 +36,7 @@ import {
 import type { BackgroundTaskController, BackgroundTaskKind } from './BackgroundTaskTray';
 import { formatBytes, triggerFileDownload, urlToCompressedDataUrl } from '../utils/imageUtils';
 import { loadAllPhotoBlobs } from '../lib/storage';
-import { connectGoogleDrive, getDriveAccessToken } from '../lib/firebase';
+import { connectGoogleDrive, getDriveAccessToken, subscribeDriveStatus } from '../lib/firebase';
 import {
   deleteDriveFile,
   downloadDriveFileText,
@@ -105,6 +105,19 @@ export function BackupRestoreModal({
   const [deletingDriveId, setDeletingDriveId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return subscribeDriveStatus((snap) => {
+      if (!snap.connected) {
+        setDriveNeedsAuth(true);
+        if (snap.status === 'expired' || snap.reason === 'missing_scope') {
+          setDriveListError(snap.detail);
+        }
+      } else {
+        setDriveNeedsAuth(false);
+      }
+    });
+  }, []);
 
   const ensureDriveToken = async (): Promise<string | null> => {
     let token = getDriveAccessToken();
@@ -182,6 +195,16 @@ export function BackupRestoreModal({
   const scopedPhotoCount = useMemo(
     () => scopedLocations.reduce((acc, loc) => acc + loc.photos.length, 0),
     [scopedLocations],
+  );
+  const exportLayerOptions = useMemo(
+    () => ({
+      layers: extensions?.layers,
+      featureLayerMap: extensions?.featureLayerMap,
+      vectorFeatures: extensions?.vectorFeatures,
+      featureIcons: extensions?.featureIcons,
+      featureCustomFields: extensions?.featureCustomFields,
+    }),
+    [extensions],
   );
 
   const hasFilePickerApi =
@@ -367,15 +390,15 @@ export function BackupRestoreModal({
       let mimeType = '';
       if (kind === 'kml') {
         filename = `${stamp}.kml`;
-        content = exportMapToKml(currentMap, locations, categories);
+        content = exportMapToKml(currentMap, locations, categories, exportLayerOptions);
         mimeType = 'application/vnd.google-earth.kml+xml';
       } else if (kind === 'csv') {
         filename = `${stamp}.csv`;
-        content = exportMapToCsv(currentMap, locations, categories);
+        content = exportMapToCsv(currentMap, locations, categories, exportLayerOptions);
         mimeType = 'text/csv';
       } else {
         filename = `${stamp}.geojson`;
-        content = exportMapToGeoJson(currentMap, locations, categories);
+        content = exportMapToGeoJson(currentMap, locations, categories, exportLayerOptions);
         mimeType = 'application/geo+json';
       }
       const uploaded = await uploadFileToDrive({
@@ -458,19 +481,37 @@ export function BackupRestoreModal({
         task?.update({ current: done, total, percent: pct, detail: 'Formatting records…' });
       };
       if (kind === 'kml') {
-        const content = await exportMapToKmlAsync(currentMap, locations, categories, onProg);
+        const content = await exportMapToKmlAsync(
+          currentMap,
+          locations,
+          categories,
+          onProg,
+          exportLayerOptions,
+        );
         triggerFileDownload(`${slug}.kml`, content, 'application/vnd.google-earth.kml+xml;charset=utf-8');
         onExportActivity?.('kml', `${slug}.kml`);
         task?.complete(`Saved ${slug}.kml`);
         onStatusToast(`Exported ${slug}.kml`, 'success');
       } else if (kind === 'csv') {
-        const content = await exportMapToCsvAsync(currentMap, locations, categories, onProg);
+        const content = await exportMapToCsvAsync(
+          currentMap,
+          locations,
+          categories,
+          onProg,
+          exportLayerOptions,
+        );
         triggerFileDownload(`${slug}.csv`, content, 'text/csv;charset=utf-8');
         onExportActivity?.('csv', `${slug}.csv`);
         task?.complete(`Saved ${slug}.csv`);
         onStatusToast(`Exported ${slug}.csv (UTF-8 for Excel/Khmer)`, 'success');
       } else {
-        const content = await exportMapToGeoJsonAsync(currentMap, locations, categories, onProg);
+        const content = await exportMapToGeoJsonAsync(
+          currentMap,
+          locations,
+          categories,
+          onProg,
+          exportLayerOptions,
+        );
         triggerFileDownload(`${slug}.geojson`, content, 'application/geo+json;charset=utf-8');
         onExportActivity?.('geojson', `${slug}.geojson`);
         task?.complete(`Saved ${slug}.geojson`);
@@ -915,6 +956,12 @@ export function BackupRestoreModal({
                       <span className="block text-[11px] text-slate-500">Maps</span>
                       <span className="font-semibold font-mono tabular-nums">
                         {restoreCheck.summary.maps}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[11px] text-slate-500">Layers</span>
+                      <span className="font-semibold font-mono tabular-nums">
+                        {restoreCheck.summary.layers}
                       </span>
                     </div>
                     <div>

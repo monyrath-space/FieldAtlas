@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { CategoryDefinition, CustomFieldDef, CustomFieldValues, LocationRecord, MapLayer } from '../types/atlas';
+import { buildLayerPathMap } from './exporters';
 
 /** Read an .xlsx or .xls file into CSV text for unified validation and preview */
 export async function parseXlsxFileToCsv(file: File): Promise<{ csvText: string; sheetName: string }> {
@@ -51,7 +52,53 @@ function extractRowsFromWorkbook(workbook: XLSX.WorkBook, sheetName: string): st
     .filter((row) => row.some((c) => c.length > 0));
 }
 
-/** Export active locations + dynamic custom fields directly to an Excel .xlsx file */
+const RESERVED_XLSX_HEADERS = new Set([
+  'ID',
+  'Name',
+  'Latitude',
+  'Longitude',
+  'Layer',
+  'Category',
+  'Color',
+  'Status',
+  'Notes',
+  'Updated',
+]);
+
+function collectXlsxCustomColumns(
+  locations: LocationRecord[],
+  customFieldsDef: CustomFieldDef[],
+  featureCustomFields: Record<string, CustomFieldValues>,
+): Array<{ key: string; label: string }> {
+  const cols: Array<{ key: string; label: string }> = [];
+  const usedKeys = new Set<string>();
+  const usedLabels = new Set<string>(RESERVED_XLSX_HEADERS);
+
+  const register = (key: string, label: string) => {
+    if (usedKeys.has(key)) return;
+    usedKeys.add(key);
+    let uniqueLabel = label.trim() || key;
+    if (usedLabels.has(uniqueLabel)) {
+      uniqueLabel = `${uniqueLabel} (${key})`;
+    }
+    usedLabels.add(uniqueLabel);
+    cols.push({ key, label: uniqueLabel });
+  };
+
+  for (const f of customFieldsDef) {
+    register(f.key, f.label);
+  }
+  for (const loc of locations) {
+    const cf = featureCustomFields[loc.id];
+    if (!cf) continue;
+    for (const key of Object.keys(cf)) {
+      register(key, key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
+    }
+  }
+  return cols;
+}
+
+/** Export active locations + full layer paths + dynamic custom fields directly to an Excel .xlsx file */
 export function exportLocationsToXlsx(
   filename: string,
   locations: LocationRecord[],
@@ -62,7 +109,8 @@ export function exportLocationsToXlsx(
   featureCustomFields: Record<string, CustomFieldValues>,
 ): void {
   const catMap = new Map(categories.map((c) => [c.id, c.name]));
-  const layerMap = new Map(layers.map((l) => [l.id, l.name]));
+  const layerPathMap = buildLayerPathMap(layers);
+  const customCols = collectXlsxCustomColumns(locations, customFieldsDef, featureCustomFields);
 
   const rows = locations.map((loc) => {
     const customVals = featureCustomFields[loc.id] || {};
@@ -71,16 +119,16 @@ export function exportLocationsToXlsx(
       Name: loc.name,
       Latitude: loc.lat,
       Longitude: loc.lng,
-      Layer: layerMap.get(featureLayerMap[loc.id] || '') || '',
+      Layer: layerPathMap.get(featureLayerMap[loc.id] || '') || '',
       Category: catMap.get(loc.categoryId) || loc.categoryId,
       Color: loc.color,
       Status: loc.status,
       Notes: loc.notes,
       Updated: loc.updatedAt,
     };
-    for (const f of customFieldsDef) {
-      const val = customVals[f.key];
-      base[f.label] = Array.isArray(val) ? val.join(', ') : val === null || val === undefined ? '' : String(val);
+    for (const col of customCols) {
+      const val = customVals[col.key];
+      base[col.label] = Array.isArray(val) ? val.join(', ') : val === null || val === undefined ? '' : String(val);
     }
     return base;
   });
@@ -103,7 +151,8 @@ export async function exportLocationsToXlsxAsync(
   onProgress?: (done: number, total: number, detail: string) => void,
 ): Promise<void> {
   const catMap = new Map(categories.map((c) => [c.id, c.name]));
-  const layerMap = new Map(layers.map((l) => [l.id, l.name]));
+  const layerPathMap = buildLayerPathMap(layers);
+  const customCols = collectXlsxCustomColumns(locations, customFieldsDef, featureCustomFields);
   const rows: Record<string, string | number>[] = [];
   const total = locations.length;
   const chunkSize = 200;
@@ -118,16 +167,16 @@ export async function exportLocationsToXlsxAsync(
         Name: loc.name,
         Latitude: loc.lat,
         Longitude: loc.lng,
-        Layer: layerMap.get(featureLayerMap[loc.id] || '') || '',
+        Layer: layerPathMap.get(featureLayerMap[loc.id] || '') || '',
         Category: catMap.get(loc.categoryId) || loc.categoryId,
         Color: loc.color,
         Status: loc.status,
         Notes: loc.notes,
         Updated: loc.updatedAt,
       };
-      for (const f of customFieldsDef) {
-        const val = customVals[f.key];
-        base[f.label] = Array.isArray(val)
+      for (const col of customCols) {
+        const val = customVals[col.key];
+        base[col.label] = Array.isArray(val)
           ? val.join(', ')
           : val === null || val === undefined
             ? ''

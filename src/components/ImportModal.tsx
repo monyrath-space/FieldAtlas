@@ -1,4 +1,4 @@
-import { ChangeEvent, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -27,7 +27,7 @@ import {
 import { extractKmlFromKmz, extractKmlFromKmzBuffer } from '../utils/kmzUnpack';
 import { extractSheetRows, loadXlsxWorkbook } from '../utils/xlsxUtils';
 import { formatBytes } from '../utils/imageUtils';
-import { connectGoogleDrive, getDriveAccessToken } from '../lib/firebase';
+import { connectGoogleDrive, getDriveAccessToken, subscribeDriveStatus } from '../lib/firebase';
 import {
   downloadDriveFileArrayBuffer,
   downloadDriveFileText,
@@ -45,6 +45,7 @@ export interface ImportProgressInfo {
 export interface ImportConfirmExtras {
   vectors?: ParsedImportVector[];
   organizeByLayers?: boolean;
+  layerNames?: string[];
   layerVisibility?: Record<string, boolean>;
 }
 
@@ -54,6 +55,7 @@ export interface CreateProjectFromImportPayload {
   points: ParsedImportPoint[];
   vectors: ParsedImportVector[];
   customFieldDefs?: CustomFieldDef[];
+  layerNames?: string[];
   layerVisibility?: Record<string, boolean>;
   organizeByLayers: boolean;
 }
@@ -138,6 +140,19 @@ export function ImportModal({
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    return subscribeDriveStatus((snap) => {
+      if (!snap.connected) {
+        setDriveNeedsAuth(true);
+        if (snap.status === 'expired' || snap.reason === 'missing_scope') {
+          setDriveError(snap.detail);
+        }
+      } else {
+        setDriveNeedsAuth(false);
+      }
+    });
+  }, []);
+
   const applyParsedResult = (parsed: ImportParseResult, fallbackName?: string) => {
     setDeselectedIds(new Set());
     setPreviewLimit(PREVIEW_PAGE_SIZE);
@@ -169,9 +184,11 @@ export function ImportModal({
     setTabular(session);
     setDeselectedIds(new Set());
     setPreviewLimit(PREVIEW_PAGE_SIZE);
+    setOrganizeByLayers(true);
     setResult({
       detectedFormat: 'csv',
       points: preview.points,
+      layerNames: preview.layerNames.length > 0 ? preview.layerNames : undefined,
       skipped: preview.skipped,
       skippedNonPointGeometries: 0,
       messages,
@@ -540,6 +557,19 @@ export function ImportModal({
       }
 
       setTabular(null);
+      if (lower.endsWith('.json') || text.trim().startsWith('{')) {
+        try {
+          const maybeBackup = JSON.parse(text) as { schemaVersion?: string };
+          if (maybeBackup?.schemaVersion === 'fieldatlas-backup-v1') {
+            setErrorMsg(
+              'This is a FieldAtlas JSON backup file. Use Export / Backup → Restore backup to restore all projects, layers, custom fields, and photos.',
+            );
+            return;
+          }
+        } catch {
+          // fall through to normal parser error reporting
+        }
+      }
       const forcedFormat = lower.endsWith('.kml')
         ? 'kml'
         : lower.endsWith('.geojson') || lower.endsWith('.json')
@@ -616,6 +646,7 @@ export function ImportModal({
     const extras: ImportConfirmExtras = {
       vectors: result?.vectors,
       organizeByLayers: Boolean(result?.layerNames?.length && organizeByLayers),
+      layerNames: result?.layerNames,
       layerVisibility: result?.layerVisibility,
     };
 
@@ -637,6 +668,7 @@ export function ImportModal({
           points: selectedPoints,
           vectors: result?.vectors || [],
           customFieldDefs: result?.detectedCustomColumns,
+          layerNames: result?.layerNames,
           layerVisibility: result?.layerVisibility,
           organizeByLayers: Boolean(result?.layerNames?.length ? organizeByLayers : true),
         });
@@ -1169,6 +1201,12 @@ export function ImportModal({
                       onChange={(v) => updateMapping({ notesCol: v })}
                     />
                     <ColumnSelect
+                      label="Layer"
+                      value={tabular.mapping.layerCol}
+                      headers={tabularHeaders}
+                      onChange={(v) => updateMapping({ layerCol: v })}
+                    />
+                    <ColumnSelect
                       label="Category"
                       value={tabular.mapping.categoryCol}
                       headers={tabularHeaders}
@@ -1227,7 +1265,7 @@ export function ImportModal({
                       className="rounded border-teal-400 text-teal-700 focus:ring-teal-600 cursor-pointer"
                     />
                     <span>
-                      Organize into {result.layerNames.length} Google My Maps{' '}
+                      Organize into {result.layerNames.length}{' '}
                       {result.layerNames.length === 1 ? 'layer' : 'layers'} automatically
                     </span>
                   </label>

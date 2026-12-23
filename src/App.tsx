@@ -90,10 +90,16 @@ import {
 import {
   auth,
   connectGoogleDrive,
-  getDriveAccessToken,
+  getDriveTokenStatus,
   signInWithGoogleAndDrive,
-  subscribeDriveToken,
+  subscribeDriveStatus,
+  verifyDriveTokenHealth,
 } from './lib/firebase';
+import {
+  DRIVE_HEALTH_CHECK_INTERVAL_MS,
+  DriveStatusSnapshot,
+  shouldCheckDriveHealth,
+} from './utils/driveStatus';
 import {
   canReplayOfflineOp,
   enqueueOfflineOp,
@@ -107,12 +113,12 @@ import {
 } from './lib/offlineCache';
 import { generateSafeId } from './lib/storage';
 import {
+  cleanupOrphanedEmptyProject,
   createProjectBackupSnapshot,
   createProjectRecord,
   deleteProjectPermanently,
   duplicateProjectRecord,
   fetchSingleProject,
-  isProjectCacheFresh,
   loadAuthorizedProjects,
   loadProjectCache,
   loadProjectCacheAsync,
@@ -150,6 +156,7 @@ import {
   deleteLayerTree,
   moveLayerToParent,
   reorderLayerWithinSiblings,
+  resolveOrCreateLayerHierarchy,
 } from './utils/layerOps';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -322,11 +329,23 @@ function FieldAtlasWorkspace() {
   const isOnline = useOnlineStatus();
   const [offlineModePref, setOfflineModePref] = useState<boolean>(() => loadOfflineModePref());
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [extSaveError, setExtSaveError] = useState<string | null>(null);
+  const [extSaveRetrySeq, setExtSaveRetrySeq] = useState(0);
+  const lastSyncedExtensionsRef = useRef<WorkspaceExtensionsState | null>(null);
+  const hydratedExtensionsRef = useRef<WorkspaceExtensionsState | null>(null);
+  const extensionsRef = useRef<WorkspaceExtensionsState>(EMPTY_EXTENSIONS);
+  const lastExtErrorToastRef = useRef<string | null>(null);
   const [bgTasks, setBgTasks] = useState<BackgroundTask[]>([]);
   const flushingRef = useRef(false);
   const prevOnlineRef = useRef(isOnline);
-  const [driveConnected, setDriveConnected] = useState<boolean>(() => Boolean(getDriveAccessToken()));
+  const [driveStatus, setDriveStatus] = useState<DriveStatusSnapshot>(() => getDriveTokenStatus());
+  const [driveBannerDismissed, setDriveBannerDismissed] = useState(false);
+  const [reconnectingDrive, setReconnectingDrive] = useState(false);
+  const driveConnected = driveStatus.connected;
+  const lastDriveHealthCheckRef = useRef(0);
+  const prevDriveStateRef = useRef<DriveStatusSnapshot['status']>(driveStatus.status);
   const effectivelyOffline = !isOnline || offlineModePref;
+  extensionsRef.current = extensions;
 
   const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
   const [mapMenuOpen, setMapMenuOpen] = useState(false);
@@ -530,7 +549,76 @@ function FieldAtlasWorkspace() {
     return () => window.clearTimeout(saveTimer);
   }, [windows]);
 
-  useEffect(() => subscribeDriveToken((tok) => setDriveConnected(Boolean(tok))), []);
+  // Track live Google Drive connection status and notify on expiration / disconnect
+  useEffect(() => {
+    return subscribeDriveStatus((next) => {
+      const prev = prevDriveStateRef.current;
+      prevDriveStateRef.current = next.status;
+      setDriveStatus(next);
+
+      if (next.connected) {
+        setDriveBannerDismissed(false);
+        if (next.status === 'expiring_soon' && prev === 'connected') {
+          showToast(next.detail, 'info');
+        }
+      } else if (next.status === 'expired' && prev !== 'expired') {
+        setDriveBannerDismissed(false);
+        showToast(next.detail, 'error');
+      } else if (next.reason === 'missing_scope' && prev !== 'disconnected') {
+        setDriveBannerDismissed(false);
+        showToast(next.detail, 'error');
+      }
+    });
+  }, [showToast]);
+
+  // Periodically verify Google Drive token health while signed in and online
+  useEffect(() => {
+    if (!user || !isOnline || offlineModePref) return;
+    const checkNow = () => {
+      if (
+        !shouldCheckDriveHealth({
+          hasToken: driveStatus.connected,
+          isOnline,
+          lastCheckedAt: lastDriveHealthCheckRef.current,
+        })
+      ) {
+        return;
+      }
+      lastDriveHealthCheckRef.current = Date.now();
+      void verifyDriveTokenHealth();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkNow();
+      }
+    };
+    const interval = window.setInterval(checkNow, DRIVE_HEALTH_CHECK_INTERVAL_MS);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [user, isOnline, offlineModePref, driveStatus.connected]);
+
+  const handleReconnectDrive = useCallback(async () => {
+    setReconnectingDrive(true);
+    try {
+      await connectGoogleDrive();
+      lastDriveHealthCheckRef.current = Date.now();
+      setDriveStatus(getDriveTokenStatus());
+      setDriveBannerDismissed(false);
+      showToast('Google Drive connected.', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not connect Google Drive. Please allow pop-ups and try again.';
+      showToast(msg, 'error');
+      throw err;
+    } finally {
+      setReconnectingDrive(false);
+    }
+  }, [showToast]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -541,6 +629,17 @@ function FieldAtlasWorkspace() {
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
+
+  // Warn before closing the tab if changes failed to save to cloud or are still queued
+  useEffect(() => {
+    if (!extSaveError && pendingSyncCount === 0) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [extSaveError, pendingSyncCount]);
 
   // Persist project cache & Firestore extensions strictly when that project's data is loaded
   useEffect(() => {
@@ -560,18 +659,57 @@ function FieldAtlasWorkspace() {
         attachments: extensions.attachments,
       });
 
-      if (canEditActiveProject && isOnline && !offlineModePref) {
-        void projectSaveExtensions(currentProject.id, extensions);
-        const activeLocs = locations.filter((l) => !l.deletedAt);
-        const storageBytes = estimateLocationsStorageBytes(activeLocs);
-        const layerCount = extensions.layers.filter((l) => l.mapId === currentProject.id).length;
-        // Returning the same array when nothing changed is essential: replacing
-        // currentProject on every pass retriggers this effect and writes forever.
-        setProjects((prev) =>
-          updateProjectStatsInList(prev, currentProject.id, activeLocs.length, layerCount, storageBytes),
-        );
-        void updateProjectStatsOnly(currentProject, activeLocs.length, layerCount, storageBytes);
+      // Never overwrite Firestore while still loading or right after hydrating from cache/cloud.
+      if (loadingProjectData || !canEditActiveProject || !isOnline || offlineModePref) {
+        return;
       }
+
+      const activeLocs = locations.filter((l) => !l.deletedAt);
+      const storageBytes = estimateLocationsStorageBytes(activeLocs);
+      const layerCount = extensions.layers.filter((l) => l.mapId === currentProject.id).length;
+
+      if (extensions !== lastSyncedExtensionsRef.current) {
+        const snapshotExt = extensions;
+        const targetProjectId = currentProject.id;
+        void projectSaveExtensions(targetProjectId, snapshotExt)
+          .then(() => {
+            if (activeProjectIdRef.current !== targetProjectId) return;
+            if (extensionsRef.current === snapshotExt) {
+              lastSyncedExtensionsRef.current = snapshotExt;
+            }
+            setExtSaveError(null);
+            lastExtErrorToastRef.current = null;
+          })
+          .catch((err) => {
+            if (activeProjectIdRef.current !== targetProjectId) return;
+            const msg =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Could not save layers and field changes to cloud.';
+            setExtSaveError(msg);
+            if (lastExtErrorToastRef.current !== msg) {
+              lastExtErrorToastRef.current = msg;
+              showToast(`Cloud save failed: ${msg}`, 'error');
+            }
+          });
+      }
+
+      // Returning the same array when nothing changed is essential: replacing
+      // currentProject on every pass retriggers this effect and writes forever.
+      setProjects((prev) => {
+        const next = updateProjectStatsInList(
+          prev,
+          currentProject.id,
+          activeLocs.length,
+          layerCount,
+          storageBytes,
+        );
+        if (next !== prev && user) {
+          saveCachedProjectList(user.uid, next);
+        }
+        return next;
+      });
+      void updateProjectStatsOnly(currentProject, activeLocs.length, layerCount, storageBytes);
     }, 600);
 
     return () => window.clearTimeout(timer);
@@ -579,11 +717,15 @@ function FieldAtlasWorkspace() {
     activeView,
     currentProject,
     loadedProjectDataId,
+    loadingProjectData,
     locations,
     extensions,
     canEditActiveProject,
     isOnline,
     offlineModePref,
+    extSaveRetrySeq,
+    user,
+    showToast,
   ]);
 
   const activeProjectIdRef = useRef<string | null>(null);
@@ -605,8 +747,19 @@ function FieldAtlasWorkspace() {
       setDraftCoords([]);
       setUndoStack(createUndoStack());
       setMapMenuOpen(false);
+      setExtSaveError(null);
+      lastExtErrorToastRef.current = null;
       setLoadedProjectDataId(null);
       setLoadingProjectData(true);
+
+      // Keep the browser URL synced with the active project so refreshes & new tabs open the exact same project.
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('project') !== project.id) {
+          url.searchParams.set('project', project.id);
+          window.history.replaceState({}, '', url.toString());
+        }
+      }
 
       const attLocal = loadWorkspaceExtensions(`att_${project.id}`).attachments || [];
       let cached = loadProjectCache(project.id);
@@ -615,9 +768,13 @@ function FieldAtlasWorkspace() {
         if (activeProjectIdRef.current !== project.id) return;
       }
 
+      let hydratedFromCache: WorkspaceExtensionsState | null = null;
       if (cached) {
+        hydratedFromCache = { ...cached.extensions, attachments: attLocal };
+        hydratedExtensionsRef.current = hydratedFromCache;
+        lastSyncedExtensionsRef.current = hydratedFromCache;
         setLocations(cached.locations);
-        setExtensions({ ...cached.extensions, attachments: attLocal });
+        setExtensions(hydratedFromCache);
         setLoadedProjectDataId(project.id);
         setFitRequestKey((k) => k + 1);
         if (focusLocId) {
@@ -627,25 +784,43 @@ function FieldAtlasWorkspace() {
           }
         }
       } else {
+        const emptyExt = { ...EMPTY_EXTENSIONS, attachments: attLocal };
+        hydratedExtensionsRef.current = emptyExt;
+        lastSyncedExtensionsRef.current = emptyExt;
         setLocations([]);
-        setExtensions({ ...EMPTY_EXTENSIONS, attachments: attLocal });
+        setExtensions(emptyExt);
       }
 
-      if (
-        !isOnline ||
-        offlineModePref ||
-        isProjectCacheFresh(cached, project.version, project.pinCount)
-      ) {
+      if (!isOnline || offlineModePref) {
         setLoadedProjectDataId(project.id);
         setLoadingProjectData(false);
         return;
       }
 
+      // Always revalidate from Firestore when online so changes saved in another tab
+      // (renaming layers, moving pins between layers, styles) appear reliably.
       try {
         const fresh = await loadProjectDataLazy(project.id, project.version);
         if (activeProjectIdRef.current !== project.id) return;
-        setLocations(fresh.locations);
-        setExtensions({ ...fresh.extensions, attachments: attLocal });
+        const userEditedDuringLoad =
+          hydratedFromCache !== null && extensionsRef.current !== hydratedFromCache;
+        if (!userEditedDuringLoad) {
+          if (fresh.extensionsReadFailed) {
+            showToast(
+              'Could not load latest layers from cloud. Showing cached copy.',
+              'error',
+            );
+          } else {
+            const freshExt: WorkspaceExtensionsState = {
+              ...fresh.extensions,
+              attachments: attLocal,
+            };
+            hydratedExtensionsRef.current = freshExt;
+            lastSyncedExtensionsRef.current = freshExt;
+            setExtensions(freshExt);
+          }
+          setLocations(fresh.locations);
+        }
         setLoadedProjectDataId(project.id);
         if (!cached) {
           setFitRequestKey((k) => k + 1);
@@ -1586,70 +1761,47 @@ function FieldAtlasWorkspace() {
       const total = points.length + vectorsIn.length;
       const chunkSize = 250;
 
-      // Resolve or create MapLayers when organizing by Google My Maps / KML folders
-      const createdLayers: MapLayer[] = [];
-      const layerIdByName = new Map<string, string>();
+      // Resolve or create MapLayers (including nested groups and empty layers)
+      const layerNamesToCreate: string[] = [];
+      const sampleStyleByKey = new Map<string, { color?: string; icon?: CategoryIconKey }>();
+      let createdLayers: MapLayer[] = [];
+      let layerIdByName = new Map<string, string>();
       if (organizeByLayers) {
-        const existingLayers = extensions.layers.filter(
-          (l) => l.mapId === currentProject.id && !l.isGroup,
-        );
-        existingLayers.forEach((l) => {
-          layerIdByName.set(l.name.trim().toLowerCase(), l.id);
-        });
-
-        const distinctNames: string[] = [];
-        const seenNames = new Set<string>();
-        const registerName = (nm?: string) => {
-          const clean = (nm || '').trim();
-          if (!clean) return;
-          const key = clean.toLowerCase();
-          if (!seenNames.has(key)) {
-            seenNames.add(key);
-            distinctNames.push(clean);
-          }
-        };
-        points.forEach((p) => registerName(p.layerName));
-        vectorsIn.forEach((v) => registerName(v.layerName));
-
-        let nextOrder =
-          existingLayers.length > 0
-            ? Math.max(...existingLayers.map((l) => l.order)) + 1
-            : 0;
-
-        for (const cleanName of distinctNames) {
-          const key = cleanName.toLowerCase();
-          if (layerIdByName.has(key)) continue;
-          const samplePt = points.find(
-            (p) => (p.layerName || '').trim().toLowerCase() === key,
-          );
-          const sampleVec = vectorsIn.find(
-            (v) => (v.layerName || '').trim().toLowerCase() === key,
-          );
-          const layerColor = samplePt?.color || sampleVec?.color || '#0F766E';
-          const layerIcon: CategoryIconKey = samplePt?.iconKey || 'map-pin';
-          const layerId = generateSafeId('lay');
-          layerIdByName.set(key, layerId);
-          createdLayers.push({
-            id: layerId,
-            mapId: currentProject.id,
-            name: cleanName,
-            parentId: null,
-            isGroup: false,
-            visible: layerVisibility[cleanName] ?? true,
-            locked: false,
-            order: nextOrder++,
-            color: layerColor,
-            icon: layerIcon,
-            style: {
-              ...DEFAULT_LAYER_STYLE,
-              mode: 'individual',
-              color: layerColor,
-              icon: layerIcon,
-            },
-            createdAt: now,
-            updatedAt: now,
+        if (Array.isArray(extras?.layerNames)) {
+          extras.layerNames.forEach((nm) => {
+            if (nm && nm.trim()) layerNamesToCreate.push(nm.trim());
           });
         }
+        points.forEach((p) => {
+          const clean = (p.layerName || '').trim();
+          if (!clean) return;
+          layerNamesToCreate.push(clean);
+          const key = clean.toLowerCase();
+          if (!sampleStyleByKey.has(key)) {
+            sampleStyleByKey.set(key, { color: p.color, icon: p.iconKey });
+          }
+        });
+        vectorsIn.forEach((v) => {
+          const clean = (v.layerName || '').trim();
+          if (!clean) return;
+          layerNamesToCreate.push(clean);
+          const key = clean.toLowerCase();
+          if (!sampleStyleByKey.has(key)) {
+            sampleStyleByKey.set(key, { color: v.color });
+          }
+        });
+
+        const resolved = resolveOrCreateLayerHierarchy({
+          mapId: currentProject.id,
+          existingLayers: extensions.layers,
+          layerNames: layerNamesToCreate,
+          layerVisibility,
+          sampleStyleByKey,
+          idFactory: () => generateSafeId('lay'),
+          nowIso: now,
+        });
+        createdLayers = resolved.createdLayers;
+        layerIdByName = resolved.layerIdByPath;
       }
 
       const created: LocationRecord[] = [];
@@ -1839,8 +1991,9 @@ function FieldAtlasWorkspace() {
         });
       }
 
-      if (createdLayers[0]) {
-        setActiveLayerId(createdLayers[0].id);
+      const firstLeafCreated = createdLayers.find((l) => !l.isGroup);
+      if (firstLeafCreated) {
+        setActiveLayerId(firstLeafCreated.id);
       }
 
       setFitRequestKey((k) => k + 1);
@@ -1978,14 +2131,26 @@ function FieldAtlasWorkspace() {
     const total = activeLocations.length;
     const task = startBackgroundTask('export', 'Exporting CSV', total, `Preparing ${total} rows…`);
     try {
-      const csv = await exportMapToCsvAsync(currentMap, activeLocations, projectCategories, (done, tot) => {
-        task.update({
-          current: done,
-          total: tot,
-          percent: tot > 0 ? Math.round((done / tot) * 95) : 95,
-          detail: 'Formatting CSV…',
-        });
-      });
+      const csv = await exportMapToCsvAsync(
+        currentMap,
+        activeLocations,
+        projectCategories,
+        (done, tot) => {
+          task.update({
+            current: done,
+            total: tot,
+            percent: tot > 0 ? Math.round((done / tot) * 95) : 95,
+            detail: 'Formatting CSV…',
+          });
+        },
+        {
+          layers: mapLayers,
+          featureLayerMap: extensions.featureLayerMap,
+          vectorFeatures: extensions.vectorFeatures,
+          featureIcons: extensions.featureIcons,
+          featureCustomFields: extensions.featureCustomFields,
+        },
+      );
       const filename = `${slugifyFilename(currentMap.name)}.csv`;
       triggerFileDownload(filename, csv, 'text/csv;charset=utf-8');
       logExportActivity('csv', filename);
@@ -2012,6 +2177,13 @@ function FieldAtlasWorkspace() {
             detail: 'Building GeoJSON…',
           });
         },
+        {
+          layers: mapLayers,
+          featureLayerMap: extensions.featureLayerMap,
+          vectorFeatures: extensions.vectorFeatures,
+          featureIcons: extensions.featureIcons,
+          featureCustomFields: extensions.featureCustomFields,
+        },
       );
       const filename = `${slugifyFilename(currentMap.name)}.geojson`;
       triggerFileDownload(filename, json, 'application/geo+json');
@@ -2028,13 +2200,27 @@ function FieldAtlasWorkspace() {
     const task = startBackgroundTask('export', 'Exporting Excel (.xlsx)', total, `Preparing ${total} rows…`);
     try {
       const filename = `${slugifyFilename(currentMap.name)}.xlsx`;
+      // Collect union of custom field definitions across ALL layers of this project
+      const allProjectSchemas = extensions.formSchemas.filter(
+        (s) => s.mapId === currentMap.id,
+      );
+      const mergedFields: CustomFieldDef[] = [];
+      const seenFieldKeys = new Set<string>();
+      for (const s of allProjectSchemas) {
+        for (const f of s.fields) {
+          if (!seenFieldKeys.has(f.key)) {
+            seenFieldKeys.add(f.key);
+            mergedFields.push(f);
+          }
+        }
+      }
       await exportLocationsToXlsxAsync(
         filename,
         activeLocations,
         projectCategories,
         mapLayers,
         extensions.featureLayerMap,
-        getSchemaFieldsFor(activeLayerId),
+        mergedFields,
         extensions.featureCustomFields,
         (done, tot, detail) => {
           task.update({
@@ -2059,8 +2245,10 @@ function FieldAtlasWorkspace() {
       generateSafeId('r'),
     );
     const createdProjects: ProjectRecord[] = [];
+    let totalRestoredLayers = 0;
     for (const rMap of restored.maps) {
       const mapLocs = restored.locations.filter((l) => l.mapId === rMap.id);
+      const mapLocIdSet = new Set(mapLocs.map((l) => l.id));
       const newProj = await createProjectRecord({
         ownerId: user.uid,
         ownerName: editorLabel,
@@ -2079,29 +2267,61 @@ function FieldAtlasWorkspace() {
       if (remappedLocs.length > 0) {
         await projectBatchCreateLocations(newProj.id, remappedLocs);
       }
-      if (backup.extensions) {
-        const layers = (backup.extensions.layers || [])
+      let restoredLayerCount = 0;
+      if (restored.extensions) {
+        const layers = restored.extensions.layers
           .filter((ly) => ly.mapId === rMap.id)
           .map((ly) => ({ ...ly, mapId: newProj.id }));
-        const vecs = (backup.extensions.vectorFeatures || [])
+        const layerIdSet = new Set(layers.map((ly) => ly.id));
+        const vecs = restored.extensions.vectorFeatures
           .filter((v) => v.mapId === rMap.id)
-          .map((v) => ({ ...v, mapId: newProj.id }));
-        const schemas = (backup.extensions.formSchemas || [])
+          .map((v) => ({
+            ...v,
+            mapId: newProj.id,
+            layerId: v.layerId && layerIdSet.has(v.layerId) ? v.layerId : null,
+          }));
+        const schemas = restored.extensions.formSchemas
           .filter((s) => s.mapId === rMap.id)
-          .map((s) => ({ ...s, mapId: newProj.id }));
+          .map((s) => ({
+            ...s,
+            mapId: newProj.id,
+            layerId: s.layerId && layerIdSet.has(s.layerId) ? s.layerId : null,
+          }));
+        const featureLayerMap: Record<string, string> = {};
+        for (const [lid, lyId] of Object.entries(restored.extensions.featureLayerMap)) {
+          if (mapLocIdSet.has(lid) && layerIdSet.has(lyId)) {
+            featureLayerMap[lid] = lyId;
+          }
+        }
+        const featureCustomFields: Record<string, CustomFieldValues> = {};
+        for (const [lid, vals] of Object.entries(restored.extensions.featureCustomFields)) {
+          if (mapLocIdSet.has(lid)) {
+            featureCustomFields[lid] = vals;
+          }
+        }
+        const featureIcons: Record<string, CategoryIconKey> = {};
+        for (const [lid, icon] of Object.entries(restored.extensions.featureIcons)) {
+          if (mapLocIdSet.has(lid)) {
+            featureIcons[lid] = icon;
+          }
+        }
+        restoredLayerCount = layers.filter((ly) => !ly.isGroup).length;
+        totalRestoredLayers += restoredLayerCount;
         await projectSaveExtensions(newProj.id, {
           ...EMPTY_EXTENSIONS,
           layers,
           vectorFeatures: vecs,
           formSchemas: schemas,
-          formTemplates: backup.extensions.formTemplates || [],
-          featureLayerMap: backup.extensions.featureLayerMap || {},
-          featureCustomFields: backup.extensions.featureCustomFields || {},
+          formTemplates: restored.extensions.formTemplates || [],
+          featureLayerMap,
+          featureCustomFields,
+          featureIcons,
         });
       }
       const finalProj: ProjectRecord = {
         ...newProj,
         pinCount: remappedLocs.length,
+        layerCount: restoredLayerCount,
         storageBytes: estimateLocationsStorageBytes(remappedLocs),
       };
       await updateProjectStatsOnly(finalProj, finalProj.pinCount, finalProj.layerCount, finalProj.storageBytes);
@@ -2113,7 +2333,7 @@ function FieldAtlasWorkspace() {
       await openProject(createdProjects[0]);
     }
     showToast(
-      `Restored ${createdProjects.length} ${createdProjects.length === 1 ? 'project' : 'projects'} and ${restored.locations.length} pins.`,
+      `Restored ${createdProjects.length} ${createdProjects.length === 1 ? 'project' : 'projects'}, ${totalRestoredLayers} ${totalRestoredLayers === 1 ? 'layer' : 'layers'}, and ${restored.locations.length} pins.`,
       'success',
     );
   };
@@ -2133,58 +2353,48 @@ function FieldAtlasWorkspace() {
       categories: DEFAULT_CATEGORIES,
     });
 
-    const layers: MapLayer[] = [];
-    const layerIdByName = new Map<string, string>();
+    let layers: MapLayer[] = [];
+    let layerIdByName = new Map<string, string>();
     const layerVisibility = payload.layerVisibility || {};
 
     if (payload.organizeByLayers) {
-      const distinctNames: string[] = [];
-      const seen = new Set<string>();
-      const register = (nm?: string) => {
-        const clean = (nm || '').trim();
-        if (!clean) return;
-        const key = clean.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          distinctNames.push(clean);
-        }
-      };
-      payload.points.forEach((p) => register(p.layerName));
-      payload.vectors.forEach((v) => register(v.layerName));
-
-      distinctNames.forEach((cleanName, idx) => {
-        const key = cleanName.toLowerCase();
-        const samplePt = payload.points.find(
-          (p) => (p.layerName || '').trim().toLowerCase() === key,
-        );
-        const sampleVec = payload.vectors.find(
-          (v) => (v.layerName || '').trim().toLowerCase() === key,
-        );
-        const layerColor = samplePt?.color || sampleVec?.color || '#0F766E';
-        const layerIcon: CategoryIconKey = samplePt?.iconKey || 'map-pin';
-        const lid = generateSafeId('lay');
-        layerIdByName.set(key, lid);
-        layers.push({
-          id: lid,
-          mapId: newProj.id,
-          name: cleanName,
-          parentId: null,
-          isGroup: false,
-          visible: layerVisibility[cleanName] ?? true,
-          locked: false,
-          order: idx,
-          color: layerColor,
-          icon: layerIcon,
-          style: {
-            ...DEFAULT_LAYER_STYLE,
-            mode: 'individual',
-            color: layerColor,
-            icon: layerIcon,
-          },
-          createdAt: now,
-          updatedAt: now,
+      const layerNamesToCreate: string[] = [];
+      const sampleStyleByKey = new Map<string, { color?: string; icon?: CategoryIconKey }>();
+      if (Array.isArray(payload.layerNames)) {
+        payload.layerNames.forEach((nm) => {
+          if (nm && nm.trim()) layerNamesToCreate.push(nm.trim());
         });
+      }
+      payload.points.forEach((p) => {
+        const clean = (p.layerName || '').trim();
+        if (!clean) return;
+        layerNamesToCreate.push(clean);
+        const key = clean.toLowerCase();
+        if (!sampleStyleByKey.has(key)) {
+          sampleStyleByKey.set(key, { color: p.color, icon: p.iconKey });
+        }
       });
+      payload.vectors.forEach((v) => {
+        const clean = (v.layerName || '').trim();
+        if (!clean) return;
+        layerNamesToCreate.push(clean);
+        const key = clean.toLowerCase();
+        if (!sampleStyleByKey.has(key)) {
+          sampleStyleByKey.set(key, { color: v.color });
+        }
+      });
+
+      const resolved = resolveOrCreateLayerHierarchy({
+        mapId: newProj.id,
+        existingLayers: [],
+        layerNames: layerNamesToCreate,
+        layerVisibility,
+        sampleStyleByKey,
+        idFactory: () => generateSafeId('lay'),
+        nowIso: now,
+      });
+      layers = resolved.createdLayers;
+      layerIdByName = resolved.layerIdByPath;
     }
 
     if (layers.length === 0) {
@@ -2207,7 +2417,7 @@ function FieldAtlasWorkspace() {
       });
     }
 
-    const fallbackLayerId = layers[0].id;
+    const fallbackLayerId = layers.find((l) => !l.isGroup)?.id || layers[0].id;
     const featureLayerMap: Record<string, string> = {};
     const featureCustomFields: Record<string, CustomFieldValues> = {};
     const featureIcons: Record<string, CategoryIconKey> = {};
@@ -2313,22 +2523,28 @@ function FieldAtlasWorkspace() {
             .filter((s): s is NonNullable<typeof s> => s !== null)
         : [];
 
-    if (createdLocs.length > 0) {
-      await projectBatchCreateLocations(newProj.id, createdLocs);
+    try {
+      if (createdLocs.length > 0) {
+        await projectBatchCreateLocations(newProj.id, createdLocs);
+      }
+
+      await projectSaveExtensions(newProj.id, {
+        ...EMPTY_EXTENSIONS,
+        layers,
+        featureLayerMap,
+        featureIcons,
+        featureCustomFields,
+        vectorFeatures,
+        formSchemas,
+      });
+    } catch (err) {
+      await cleanupOrphanedEmptyProject(newProj.id);
+      throw err;
     }
 
-    await projectSaveExtensions(newProj.id, {
-      ...EMPTY_EXTENSIONS,
-      layers,
-      featureLayerMap,
-      featureIcons,
-      featureCustomFields,
-      vectorFeatures,
-      formSchemas,
-    });
-
     const storageBytes = estimateLocationsStorageBytes(createdLocs);
-    await updateProjectStatsOnly(newProj, createdLocs.length, layers.length, storageBytes);
+    const leafLayerCount = layers.filter((l) => !l.isGroup).length;
+    await updateProjectStatsOnly(newProj, createdLocs.length, leafLayerCount, storageBytes);
 
     void logActivityEvent({
       actorUid: user.uid,
@@ -2399,7 +2615,18 @@ function FieldAtlasWorkspace() {
             setAuthError(null);
             setSuspendedNotice(false);
             try {
-              await signInWithGoogleAndDrive();
+              const res = await signInWithGoogleAndDrive();
+              lastDriveHealthCheckRef.current = Date.now();
+              setDriveStatus(getDriveTokenStatus());
+              setDriveBannerDismissed(false);
+              if (res.driveConnected) {
+                showToast('Signed in and connected to Google Drive.', 'success');
+              } else {
+                showToast(
+                  'Signed in, but Google Drive was not connected. Click Connect Drive to enable Drive sync and backups.',
+                  'info',
+                );
+              }
             } catch (err) {
               setAuthError(err instanceof Error ? err.message : 'Sign-in cancelled or failed.');
             } finally {
@@ -2523,28 +2750,60 @@ function FieldAtlasWorkspace() {
           canUserEditPlatform={canUserEditPlatform}
           projects={projects}
           loading={loadingProjects}
+          driveStatus={driveStatus}
+          driveBannerDismissed={driveBannerDismissed}
+          onDismissDriveBanner={() => setDriveBannerDismissed(true)}
+          onConnectDrive={async () => {
+            try {
+              await handleReconnectDrive();
+            } catch {
+              // Error toast already shown
+            }
+          }}
           onOpenProject={(proj) => void openProject(proj)}
           onOpenAllProjectsMap={() => setActiveView('all_projects_map')}
           onCreateProject={() => setMapModalTarget({ open: true, project: null })}
           onImportMyMaps={() => setShowDashboardMyMapsImport(true)}
           onRenameProject={(proj) => setMapModalTarget({ open: true, project: proj })}
           onDuplicateProject={async (proj) => {
-            const dup = await duplicateProjectRecord(proj, {
-              uid: user.uid,
-              email: userEmail,
-              name: editorLabel,
-            });
-            setProjects((prev) => [dup, ...prev]);
-            showToast(`Duplicated "${proj.name}" into your workspace.`, 'success');
+            try {
+              const dup = await duplicateProjectRecord(proj, {
+                uid: user.uid,
+                email: userEmail,
+                name: editorLabel,
+              });
+              setProjects((prev) => {
+                const next = [dup, ...prev];
+                saveCachedProjectList(user.uid, next);
+                return next;
+              });
+              showToast(`Duplicated "${proj.name}" into your workspace.`, 'success');
+            } catch (err) {
+              showToast(
+                err instanceof Error ? err.message : `Could not duplicate "${proj.name}".`,
+                'error',
+              );
+            }
           }}
           onShareProject={(proj) => setShareTargetProject(proj)}
           onSnapshotProject={async (proj) => {
-            await createProjectBackupSnapshot({
-              project: proj,
-              reason: 'manual',
-              actor: { uid: user.uid, email: userEmail },
-            });
-            showToast(`Saved recovery snapshot for "${proj.name}".`, 'success');
+            try {
+              const snap = await createProjectBackupSnapshot({
+                project: proj,
+                reason: 'manual',
+                actor: { uid: user.uid, email: userEmail },
+              });
+              if (!snap) {
+                showToast('Could not save recovery snapshot. Refresh your project list and try again.', 'error');
+                return;
+              }
+              showToast(`Saved recovery snapshot for "${proj.name}".`, 'success');
+            } catch (err) {
+              showToast(
+                err instanceof Error ? err.message : `Could not save snapshot for "${proj.name}".`,
+                'error',
+              );
+            }
           }}
           onTrashProject={(proj) => {
             setConfirmDialog({
@@ -2554,24 +2813,64 @@ function FieldAtlasWorkspace() {
               confirmLabel: 'Move to Trash',
               tone: 'warning',
               onConfirm: async () => {
-                const updated = await trashOrRestoreProject(
-                  proj,
-                  new Date().toISOString(),
-                  { uid: user.uid, email: userEmail, name: editorLabel },
-                );
-                setProjects((prev) => prev.map((p) => (p.id === proj.id ? updated : p)));
-                showToast(`Moved "${proj.name}" to Trash.`, 'info');
+                try {
+                  const updated = await trashOrRestoreProject(
+                    proj,
+                    new Date().toISOString(),
+                    { uid: user.uid, email: userEmail, name: editorLabel },
+                  );
+                  setProjects((prev) => {
+                    const next = prev.map((p) => (p.id === proj.id ? updated : p));
+                    saveCachedProjectList(user.uid, next);
+                    return next;
+                  });
+                  showToast(`Moved "${proj.name}" to Trash.`, 'info');
+                } catch (err) {
+                  if (err instanceof Error && err.name === 'ProjectNotFoundError') {
+                    setProjects((prev) => {
+                      const next = prev.filter((p) => p.id !== proj.id);
+                      saveCachedProjectList(user.uid, next);
+                      return next;
+                    });
+                    showToast(`"${proj.name}" was already removed from the cloud.`, 'info');
+                    return;
+                  }
+                  showToast(
+                    err instanceof Error ? err.message : `Could not move "${proj.name}" to Trash.`,
+                    'error',
+                  );
+                }
               },
             });
           }}
           onRestoreProject={async (proj) => {
-            const updated = await trashOrRestoreProject(proj, null, {
-              uid: user.uid,
-              email: userEmail,
-              name: editorLabel,
-            });
-            setProjects((prev) => prev.map((p) => (p.id === proj.id ? updated : p)));
-            showToast(`Restored "${proj.name}".`, 'success');
+            try {
+              const updated = await trashOrRestoreProject(proj, null, {
+                uid: user.uid,
+                email: userEmail,
+                name: editorLabel,
+              });
+              setProjects((prev) => {
+                const next = prev.map((p) => (p.id === proj.id ? updated : p));
+                saveCachedProjectList(user.uid, next);
+                return next;
+              });
+              showToast(`Restored "${proj.name}".`, 'success');
+            } catch (err) {
+              if (err instanceof Error && err.name === 'ProjectNotFoundError') {
+                setProjects((prev) => {
+                  const next = prev.filter((p) => p.id !== proj.id);
+                  saveCachedProjectList(user.uid, next);
+                  return next;
+                });
+                showToast(`"${proj.name}" no longer exists in the cloud.`, 'info');
+                return;
+              }
+              showToast(
+                err instanceof Error ? err.message : `Could not restore "${proj.name}".`,
+                'error',
+              );
+            }
           }}
           onDeleteProjectForever={(proj) => {
             setConfirmDialog({
@@ -2581,13 +2880,24 @@ function FieldAtlasWorkspace() {
               confirmLabel: 'Delete forever',
               tone: 'danger',
               onConfirm: async () => {
-                await deleteProjectPermanently(proj, {
-                  uid: user.uid,
-                  email: userEmail,
-                  name: editorLabel,
-                });
-                setProjects((prev) => prev.filter((p) => p.id !== proj.id));
-                showToast(`Deleted "${proj.name}".`, 'info');
+                try {
+                  await deleteProjectPermanently(proj, {
+                    uid: user.uid,
+                    email: userEmail,
+                    name: editorLabel,
+                  });
+                  setProjects((prev) => {
+                    const next = prev.filter((p) => p.id !== proj.id);
+                    saveCachedProjectList(user.uid, next);
+                    return next;
+                  });
+                  showToast(`Deleted "${proj.name}".`, 'info');
+                } catch (err) {
+                  showToast(
+                    err instanceof Error ? err.message : `Could not delete "${proj.name}".`,
+                    'error',
+                  );
+                }
               },
             });
           }}
@@ -2926,10 +3236,10 @@ function FieldAtlasWorkspace() {
                 }}
                 aria-pressed={toolMode === 'drop_pin'}
                 title="Add marker on map (P)"
-                className={`h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                className={`h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap transition-all ${
                   toolMode === 'drop_pin'
-                    ? 'bg-teal-700 text-white shadow-sm border border-teal-800'
-                    : 'fa-glass hover:text-teal-700 dark:hover:text-teal-400'
+                    ? 'bg-gradient-to-r from-teal-600 via-cyan-600 to-sky-600 text-white shadow-md shadow-cyan-600/30 border border-cyan-500/50'
+                    : 'fa-glass text-teal-800 dark:text-teal-200 hover:bg-teal-50/90 dark:hover:bg-teal-950/60'
                 }`}
               >
                 <MapPinPlus className="w-3.5 h-3.5" />
@@ -2942,9 +3252,9 @@ function FieldAtlasWorkspace() {
                 type="button"
                 onClick={() => setShareTargetProject(currentProject)}
                 title="Share & permissions"
-                className="fa-glass h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium hover:text-teal-700 dark:hover:text-teal-400 cursor-pointer whitespace-nowrap"
+                className="fa-glass h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold text-sky-800 dark:text-sky-200 hover:bg-sky-50/90 dark:hover:bg-sky-950/60 cursor-pointer whitespace-nowrap transition-colors"
               >
-                <Share2 className="w-3.5 h-3.5" />
+                <Share2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                 <span className="hidden sm:inline">Share</span>
               </button>
             )}
@@ -2954,9 +3264,9 @@ function FieldAtlasWorkspace() {
                 type="button"
                 onClick={() => setShowImport(true)}
                 title="Import KML, KMZ, GeoJSON, CSV, XLSX"
-                className="fa-glass h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium hover:text-teal-700 dark:hover:text-teal-400 cursor-pointer whitespace-nowrap"
+                className="fa-glass h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-800 dark:text-indigo-200 hover:bg-indigo-50/90 dark:hover:bg-indigo-950/60 cursor-pointer whitespace-nowrap transition-colors"
               >
-                <Upload className="w-3.5 h-3.5" />
+                <Upload className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                 <span className="hidden sm:inline">Import</span>
               </button>
             )}
@@ -2965,9 +3275,9 @@ function FieldAtlasWorkspace() {
               type="button"
               onClick={() => setShowBackup(true)}
               title="Export & backup"
-              className="fa-glass h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium hover:text-teal-700 dark:hover:text-teal-400 cursor-pointer whitespace-nowrap"
+              className="fa-glass h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold text-violet-800 dark:text-violet-200 hover:bg-violet-50/90 dark:hover:bg-violet-950/60 cursor-pointer whitespace-nowrap transition-colors"
             >
-              <HardDrive className="w-3.5 h-3.5" />
+              <HardDrive className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
               <span className="hidden md:inline">Export</span>
             </button>
 
@@ -2991,6 +3301,80 @@ function FieldAtlasWorkspace() {
           </div>
         </header>
 
+        {/* Cloud Save Warning Banner (only shown when saving layers/fields actually failed) */}
+        {extSaveError && (
+          <div
+            role="alert"
+            className="fixed top-14 left-1/2 -translate-x-1/2 z-[460] max-w-[calc(100vw-24px)] rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50/95 dark:bg-rose-950/95 backdrop-blur-md shadow-lg px-3.5 py-2 flex flex-wrap items-center gap-2.5 text-xs text-rose-900 dark:text-rose-100"
+          >
+            <span className="font-semibold">Changes not saved to cloud:</span>
+            <span className="truncate max-w-[320px]">{extSaveError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                lastExtErrorToastRef.current = null;
+                setExtSaveRetrySeq((n) => n + 1);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBackup(true)}
+              className="px-2.5 py-1 rounded-lg border border-rose-300 dark:border-rose-700 hover:bg-rose-100 dark:hover:bg-rose-900 font-medium cursor-pointer"
+            >
+              Export backup
+            </button>
+          </div>
+        )}
+
+        {/* Subtle Google Drive Reconnect Banner (only shown when Drive isn't connected/expiring and cloud save error isn't active) */}
+        {!extSaveError &&
+          isOnline &&
+          !offlineModePref &&
+          !driveBannerDismissed &&
+          driveStatus.status !== 'connected' && (
+            <div
+              role="status"
+              className={`fixed top-14 left-1/2 -translate-x-1/2 z-[455] max-w-[calc(100vw-24px)] rounded-xl border backdrop-blur-md shadow-md px-3.5 py-2 flex flex-wrap items-center gap-2 text-xs ${
+                driveStatus.status === 'expired'
+                  ? 'border-rose-300 dark:border-rose-800 bg-rose-50/95 dark:bg-rose-950/95 text-rose-900 dark:text-rose-100'
+                  : 'border-amber-300 dark:border-amber-800 bg-amber-50/95 dark:bg-amber-950/95 text-amber-950 dark:text-amber-100'
+              }`}
+            >
+              <span className="font-semibold">Google Drive · {driveStatus.label}</span>
+              <button
+                type="button"
+                disabled={reconnectingDrive}
+                onClick={() => {
+                  void handleReconnectDrive().catch(() => {});
+                }}
+                className={`px-2.5 py-1 rounded-lg text-white font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                  driveStatus.status === 'expired'
+                    ? 'bg-rose-700 hover:bg-rose-800'
+                    : 'bg-teal-700 hover:bg-teal-800'
+                }`}
+              >
+                {reconnectingDrive
+                  ? 'Connecting…'
+                  : driveStatus.status === 'expiring_soon'
+                    ? 'Refresh'
+                    : driveStatus.status === 'expired'
+                      ? 'Reconnect'
+                      : 'Connect Drive'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDriveBannerDismissed(true)}
+                aria-label="Dismiss Google Drive notice"
+                className="p-1 rounded-lg hover:bg-slate-900/10 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
         {/* Left Floating Tool Rail */}
         <nav
           aria-label="Workspace tools"
@@ -3007,12 +3391,12 @@ function FieldAtlasWorkspace() {
                 title={label}
                 aria-label={label}
                 aria-pressed={isOpen}
-                className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer relative ${
+                className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all cursor-pointer relative ${
                   isOpen
-                    ? 'bg-teal-700 text-white'
+                    ? 'bg-gradient-to-br from-teal-500 via-cyan-600 to-sky-600 text-white shadow-md shadow-cyan-600/25'
                     : isMin
-                      ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-900/6 dark:hover:bg-white/10'
+                      ? 'bg-gradient-to-br from-teal-500/20 to-sky-500/20 text-teal-700 dark:text-cyan-300 ring-1 ring-teal-500/25'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-gradient-to-br hover:from-teal-500/12 hover:to-sky-500/12 hover:text-teal-700 dark:hover:text-cyan-300'
                 }`}
               >
                 <Icon className="w-4 h-4" />
@@ -3848,6 +4232,7 @@ function FieldAtlasWorkspace() {
               layers: extensions.layers,
               featureLayerMap: extensions.featureLayerMap,
               featureCustomFields: extensions.featureCustomFields,
+              featureIcons: extensions.featureIcons,
               formSchemas: extensions.formSchemas,
               formTemplates: extensions.formTemplates,
               vectorFeatures: extensions.vectorFeatures,
@@ -3913,19 +4298,27 @@ function FieldAtlasWorkspace() {
             offlineModePref={offlineModePref}
             pendingSyncCount={pendingSyncCount}
             driveConnected={driveConnected}
+            driveStatus={driveStatus}
             onToggleOfflineMode={(off) => {
               setOfflineModePref(off);
               saveOfflineModePref(off);
               if (!off) void flushOfflineQueue();
             }}
             onSyncNow={flushOfflineQueue}
-            onConnectDrive={async () => {
-              await connectGoogleDrive();
-              setDriveConnected(true);
-              showToast('Google Drive connected.', 'success');
-            }}
+            onConnectDrive={handleReconnectDrive}
             onSignInGoogle={async () => {
-              await signInWithGoogleAndDrive();
+              const res = await signInWithGoogleAndDrive();
+              lastDriveHealthCheckRef.current = Date.now();
+              setDriveStatus(getDriveTokenStatus());
+              setDriveBannerDismissed(false);
+              if (res.driveConnected) {
+                showToast('Signed in and connected to Google Drive.', 'success');
+              } else {
+                showToast(
+                  'Signed in, but Google Drive was not connected. Click Connect Drive to enable Drive access.',
+                  'info',
+                );
+              }
             }}
             onSignOut={async () => {
               await signOut(auth);
@@ -3985,7 +4378,11 @@ function FieldAtlasWorkspace() {
                   defaultCategoryId: data.defaultCategoryId,
                   categories: DEFAULT_CATEGORIES,
                 });
-                setProjects((prev) => [created, ...prev]);
+                setProjects((prev) => {
+                  const next = [created, ...prev];
+                  saveCachedProjectList(user.uid, next);
+                  return next;
+                });
                 await openProject(created);
                 showToast(`Created private project "${created.name}".`, 'success');
               }
@@ -3995,16 +4392,39 @@ function FieldAtlasWorkspace() {
                 ? async (m) => {
                     const target = projects.find((p) => p.id === m.id);
                     if (!target) return;
-                    const trashed = await trashOrRestoreProject(
-                      target,
-                      new Date().toISOString(),
-                      { uid: user.uid, email: userEmail, name: editorLabel },
-                    );
-                    setProjects((prev) => prev.map((p) => (p.id === trashed.id ? trashed : p)));
-                    if (activeProjectId === trashed.id) {
-                      returnToDashboard();
+                    try {
+                      const trashed = await trashOrRestoreProject(
+                        target,
+                        new Date().toISOString(),
+                        { uid: user.uid, email: userEmail, name: editorLabel },
+                      );
+                      setProjects((prev) => {
+                        const next = prev.map((p) => (p.id === trashed.id ? trashed : p));
+                        saveCachedProjectList(user.uid, next);
+                        return next;
+                      });
+                      if (activeProjectId === trashed.id) {
+                        returnToDashboard();
+                      }
+                      showToast(`Moved "${trashed.name}" to Trash.`, 'info');
+                    } catch (err) {
+                      if (err instanceof Error && err.name === 'ProjectNotFoundError') {
+                        setProjects((prev) => {
+                          const next = prev.filter((p) => p.id !== target.id);
+                          saveCachedProjectList(user.uid, next);
+                          return next;
+                        });
+                        if (activeProjectId === target.id) {
+                          returnToDashboard();
+                        }
+                        showToast(`"${target.name}" was already removed from the cloud.`, 'info');
+                        return;
+                      }
+                      showToast(
+                        err instanceof Error ? err.message : `Could not move "${target.name}" to Trash.`,
+                        'error',
+                      );
                     }
-                    showToast(`Moved "${trashed.name}" to Trash.`, 'info');
                   }
                 : undefined
             }
@@ -4023,7 +4443,15 @@ function FieldAtlasWorkspace() {
         onConfirm={async () => {
           const action = confirmDialog?.onConfirm;
           setConfirmDialog(null);
-          if (action) await action();
+          if (!action) return;
+          try {
+            await action();
+          } catch (err) {
+            showToast(
+              err instanceof Error ? err.message : 'Action could not be completed.',
+              'error',
+            );
+          }
         }}
       />
     </>

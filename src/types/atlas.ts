@@ -458,6 +458,7 @@ export interface BackupFileV1 {
     layers?: MapLayer[];
     featureLayerMap?: Record<string, string>;
     featureCustomFields?: Record<string, CustomFieldValues>;
+    featureIcons?: Record<string, CategoryIconKey>;
     formSchemas?: LayerFormSchema[];
     formTemplates?: FormTemplate[];
     vectorFeatures?: VectorFeature[];

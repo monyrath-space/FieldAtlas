@@ -22,6 +22,7 @@ export interface ColumnMapping {
   lngCol: number;
   combinedCol: number;
   nameCol: number;
+  layerCol: number;
   categoryCol: number;
   colorCol: number;
   statusCol: number;
@@ -39,6 +40,7 @@ export interface SmartImportPreviewResult {
   points: ParsedImportPoint[];
   skipped: SkippedImportItem[];
   customFieldDefs: CustomFieldDef[];
+  layerNames: string[];
   duplicateCount: number;
   invalidCount: number;
   missingCount: number;
@@ -299,10 +301,28 @@ const NAME_KEYWORDS = [
   '名稱',
 ];
 
+const LAYER_KEYWORDS = [
+  'layer',
+  'layer_name',
+  'map_layer',
+  'layers',
+  'folder',
+  'folder_name',
+  'group_layer',
+  'ស្រទាប់',
+  'couche',
+  'capa',
+  'ebene',
+  'lớp',
+  'lop',
+  'เลเยอร์',
+  '图层',
+  '圖層',
+];
+
 const CATEGORY_KEYWORDS = [
   'category',
   'type',
-  'layer',
   'group',
   'kind',
   'class',
@@ -675,6 +695,9 @@ export function detectColumnMapping(
 
   // Use exact matching for optional built-in metadata columns so custom fields
   // (e.g. "installation_date", "usage_status", "water_notes") stay preserved verbatim.
+  const layerCol = findHeader(LAYER_KEYWORDS, used, true);
+  if (layerCol !== -1) used.add(layerCol);
+
   const categoryCol = findHeader(CATEGORY_KEYWORDS, used, true);
   if (categoryCol !== -1) used.add(categoryCol);
 
@@ -715,6 +738,7 @@ export function detectColumnMapping(
     lngCol,
     combinedCol,
     nameCol,
+    layerCol,
     categoryCol,
     colorCol,
     statusCol,
@@ -784,6 +808,7 @@ export function buildMappedImportPreview(
   }
   [
     mapping.nameCol,
+    mapping.layerCol,
     mapping.categoryCol,
     mapping.colorCol,
     mapping.statusCol,
@@ -851,6 +876,7 @@ export function buildMappedImportPreview(
       points: [],
       skipped: [],
       customFieldDefs: customColumns.map((cc) => cc.def),
+      layerNames: [],
       duplicateCount: 0,
       invalidCount: 0,
       missingCount: dataRows.length,
@@ -865,6 +891,7 @@ export function buildMappedImportPreview(
       points: [],
       skipped: [],
       customFieldDefs: customColumns.map((cc) => cc.def),
+      layerNames: [],
       duplicateCount: 0,
       invalidCount: 0,
       missingCount: dataRows.length,
@@ -872,6 +899,9 @@ export function buildMappedImportPreview(
       messages,
     };
   }
+
+  const layerNames: string[] = [];
+  const seenLayers = new Set<string>();
 
   for (let i = 0; i < dataRows.length; i += 1) {
     const row = dataRows[i];
@@ -971,8 +1001,19 @@ export function buildMappedImportPreview(
       seenImportBuckets.set(bKey, name);
     }
 
+    const rawLayerName =
+      mapping.layerCol >= 0 ? (row[mapping.layerCol] || '').trim() : '';
+    const layerName = rawLayerName || undefined;
+    if (layerName) {
+      const lk = layerName.toLowerCase();
+      if (!seenLayers.has(lk)) {
+        seenLayers.add(lk);
+        layerNames.push(layerName);
+      }
+    }
+
     const cat = resolveCategoryFromHint(
-      mapping.categoryCol >= 0 ? row[mapping.categoryCol] : undefined,
+      mapping.categoryCol >= 0 ? row[mapping.categoryCol] : layerName,
       categories,
       defaultCategoryId,
     );
@@ -985,6 +1026,7 @@ export function buildMappedImportPreview(
       coordinateSource,
       categoryId: cat.id,
       color: normalizeHexColor(mapping.colorCol >= 0 ? row[mapping.colorCol] : undefined, cat.color),
+      layerName,
       status: normalizeStatus(mapping.statusCol >= 0 ? row[mapping.statusCol] : undefined),
       village: mapping.villageCol >= 0 ? (row[mapping.villageCol] || '').trim() : '',
       commune: mapping.communeCol >= 0 ? (row[mapping.communeCol] || '').trim() : '',
@@ -1002,10 +1044,17 @@ export function buildMappedImportPreview(
     });
   }
 
+  if (layerNames.length > 0) {
+    messages.push(
+      `Detected ${layerNames.length} ${layerNames.length === 1 ? 'layer' : 'layers'}: ${layerNames.slice(0, 6).join(', ')}${layerNames.length > 6 ? ` +${layerNames.length - 6} more` : ''}.`,
+    );
+  }
+
   return {
     points,
     skipped,
     customFieldDefs: customColumns.map((cc) => cc.def),
+    layerNames,
     duplicateCount,
     invalidCount,
     missingCount,

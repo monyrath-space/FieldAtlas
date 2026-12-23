@@ -173,9 +173,10 @@ export function FloatingWindow({
     >
       {isMobile && (
         <div className="flex justify-center pt-2 pb-0.5 shrink-0">
-          <div className="h-1 w-10 rounded-full bg-slate-400/50 dark:bg-slate-500/50" />
+          <div className="h-1 w-10 rounded-full bg-gradient-to-r from-teal-400 via-cyan-400 to-indigo-400 opacity-75" />
         </div>
       )}
+      {!isMobile && <div aria-hidden="true" className="h-[2.5px] w-full fa-spectrum-bar shrink-0" />}
 
       <header
         onPointerDown={handleDragStart}
@@ -185,20 +186,22 @@ export function FloatingWindow({
         onDoubleClick={() => {
           if (!isMobile) onChange(geometry.id, { maximized: !geometry.maximized });
         }}
-        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-900/10 dark:border-white/10 shrink-0 select-none ${
+        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 bg-gradient-to-r from-teal-50/75 via-sky-50/55 to-indigo-50/45 dark:from-teal-950/35 dark:via-sky-950/25 dark:to-indigo-950/25 border-b border-teal-500/12 dark:border-cyan-400/12 shrink-0 select-none ${
           isMobile || geometry.maximized ? '' : 'cursor-grab active:cursor-grabbing'
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           {icon && (
-            <span className="shrink-0 text-teal-700 dark:text-teal-400">{icon}</span>
+            <span className="shrink-0 w-7 h-7 rounded-lg bg-gradient-to-br from-teal-500/15 to-cyan-500/20 dark:from-teal-400/20 dark:to-sky-400/20 text-teal-700 dark:text-teal-300 flex items-center justify-center">
+              {icon}
+            </span>
           )}
           <div className="min-w-0">
-            <h2 className="text-[13px] font-semibold tracking-tight truncate leading-tight">
+            <h2 className="text-[13px] font-bold tracking-tight truncate leading-tight">
               {title}
             </h2>
             {subtitle && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight">
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate leading-tight">
                 {subtitle}
               </p>
             )}

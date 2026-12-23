@@ -631,7 +631,14 @@ function scanKmlStructure(kmlText: string): {
   // Mask CDATA sections with space-padded placeholders ONLY when locating structural tags
   // while reading substrings cleanly from original kmlText.
   const tagRegex = /<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)(Folder|Placemark)\b[^>]*>/gi;
-  const folderStack: Array<{ name: string; visible: boolean; resolvedMeta: boolean }> = [];
+  const folderStack: Array<{
+    name: string;
+    visible: boolean;
+    resolvedMeta: boolean;
+    hasChildFolder: boolean;
+    hasDirectPlacemark: boolean;
+    fullPath: string;
+  }> = [];
   const layerNames: string[] = [];
   const seenLayers = new Set<string>();
   const layerVisibility: Record<string, boolean> = {};
@@ -664,13 +671,9 @@ function scanKmlStructure(kmlText: string): {
     top.name = nm ? stripHtmlTags(decodeXmlEntities(nm)).slice(0, 120) : top.name;
     top.visible = vis === '0' ? false : true;
     top.resolvedMeta = true;
-    if (top.name) {
-      const fullPath = folderStack.map((f) => f.name).filter(Boolean).join(' / ');
-      if (fullPath && !seenLayers.has(fullPath)) {
-        seenLayers.add(fullPath);
-        layerNames.push(fullPath);
-        layerVisibility[fullPath] = folderStack.every((f) => f.visible);
-      }
+    top.fullPath = folderStack.map((f) => f.name).filter(Boolean).join(' / ');
+    if (top.fullPath) {
+      layerVisibility[top.fullPath] = folderStack.every((f) => f.visible);
     }
   };
 
@@ -682,20 +685,37 @@ function scanKmlStructure(kmlText: string): {
     if (tagName === 'folder') {
       if (!isClose && placemarkStart === -1) {
         resolveTopFolderMeta(match.index);
+        if (folderStack.length > 0) {
+          folderStack[folderStack.length - 1].hasChildFolder = true;
+        }
         folderStack.push({
           name: `Layer ${folderStack.length + 1}`,
           visible: true,
           resolvedMeta: false,
+          hasChildFolder: false,
+          hasDirectPlacemark: false,
+          fullPath: '',
         });
         lastFolderOpenEnd = match.index + match[0].length;
       } else if (isClose && placemarkStart === -1 && folderStack.length > 0) {
         resolveTopFolderMeta(match.index);
-        folderStack.pop();
+        const closed = folderStack.pop()!;
+        // Include leaf folders (even empty ones) and any parent folder that directly holds placemarks;
+        // pure wrapper group folders won't create duplicate empty layers.
+        if (closed.fullPath && (!closed.hasChildFolder || closed.hasDirectPlacemark)) {
+          if (!seenLayers.has(closed.fullPath)) {
+            seenLayers.add(closed.fullPath);
+            layerNames.push(closed.fullPath);
+          }
+        }
         lastFolderOpenEnd = -1;
       }
     } else if (tagName === 'placemark') {
       if (!isClose && placemarkStart === -1) {
         resolveTopFolderMeta(match.index);
+        if (folderStack.length > 0) {
+          folderStack[folderStack.length - 1].hasDirectPlacemark = true;
+        }
         placemarkStart = match.index;
         placemarkBodyStart = match.index + match[0].length;
       } else if (isClose && placemarkStart !== -1) {
@@ -741,7 +761,6 @@ function parseKmlPure(
   structure.placemarks.forEach((entry, idx) => {
     const index = idx + 1;
     const pm = entry.body;
-    const layerName = entry.folderName;
     const nameMatch = pm.match(/<name[^>]*>([\s\S]*?)<\/name>/i);
     const descMatch = pm.match(/<description[^>]*>([\s\S]*?)<\/description>/i);
     const styleUrlMatch = pm.match(/<styleUrl[^>]*>([\s\S]*?)<\/styleUrl>/i);
@@ -779,11 +798,24 @@ function parseKmlPure(
       extRaw[origKey] = val;
     }
 
+    const layerName =
+      entry.folderName ||
+      (extData.layer ? extData.layer.trim() : '') ||
+      (extData.layer_name ? extData.layer_name.trim() : '') ||
+      undefined;
+    if (layerName && !structure.layerNames.includes(layerName)) {
+      structure.layerNames.push(layerName);
+      if (!(layerName in structure.layerVisibility)) {
+        structure.layerVisibility[layerName] = true;
+      }
+    }
+
     const catHint = extData.category || extData.type || extData.layer || layerName;
     const cat = resolveCategoryFromHint(catHint, categories, defaultCategoryId);
 
     const reservedKmlKeys = new Set([
-      'category', 'type', 'layer', 'color', 'status', 'verification_status',
+      'category', 'type', 'layer', 'layer_name', 'icon', 'color', 'status', 'verification_status',
+      'coordinate_source', 'accuracy_meters', 'photo_count', 'created_at', 'updated_at', 'id',
       'village', 'commune', 'district', 'province', 'place', 'address',
       'notes', 'survey_date', 'date', 'staff', 'responsible_staff',
     ]);
@@ -806,8 +838,15 @@ function parseKmlPure(
         ? parseKmlColorWithAlpha(inlineIconColorRaw, cat.color).hex
         : resolvedStyle?.iconColor || styleIdFallbackHex || cat.color;
       const resolvedColor = normalizeHexColor(extData.color || resolvedIconHex, cat.color);
+      const validIconKeys = new Set<CategoryIconKey>([
+        'map-pin', 'droplet', 'graduation-cap', 'church', 'home', 'alert-triangle',
+        'check-circle', 'flag', 'star', 'circle', 'square', 'building-2', 'compass', 'bookmark',
+      ]);
+      const dataIconKey = extData.icon && validIconKeys.has(extData.icon as CategoryIconKey)
+        ? (extData.icon as CategoryIconKey)
+        : undefined;
       const resolvedIconKey =
-        inferIconFromKmlHint(styleUrl, inlineIconHref) || resolvedStyle?.iconKey;
+        dataIconKey || inferIconFromKmlHint(styleUrl, inlineIconHref) || resolvedStyle?.iconKey;
 
       pointBlocks.forEach((ptMatch, ptIdx) => {
         const coordMatch = ptMatch[1].match(/<coordinates[^>]*>([\s\S]*?)<\/coordinates>/i);
@@ -1116,6 +1155,48 @@ export function parseImportInput(options: {
   } else if (format === 'geojson') {
     try {
       const parsed = JSON.parse(trimmed);
+      if (typeof parsed.name === 'string' && parsed.name.trim()) {
+        documentName = parsed.name.trim().slice(0, 120);
+      }
+      if (typeof parsed.description === 'string' && parsed.description.trim()) {
+        documentDescription = parsed.description.trim().slice(0, 500);
+      }
+
+      const detectedLayerNames: string[] = [];
+      const seenLayerKeys = new Set<string>();
+      const detectedLayerVis: Record<string, boolean> = {};
+      const registerLayer = (rawName: unknown, visible?: boolean) => {
+        if (typeof rawName !== 'string') return;
+        const clean = rawName.trim();
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (!seenLayerKeys.has(key)) {
+          seenLayerKeys.add(key);
+          detectedLayerNames.push(clean);
+        }
+        if (typeof visible === 'boolean') {
+          detectedLayerVis[clean] = visible;
+        }
+      };
+
+      if (parsed.layerVisibility && typeof parsed.layerVisibility === 'object') {
+        for (const [k, v] of Object.entries(parsed.layerVisibility as Record<string, unknown>)) {
+          if (typeof v === 'boolean') {
+            registerLayer(k, v);
+          }
+        }
+      }
+      if (Array.isArray(parsed.layers)) {
+        for (const ly of parsed.layers) {
+          if (typeof ly === 'string') {
+            registerLayer(ly);
+          } else if (ly && typeof ly === 'object' && typeof (ly as { name?: unknown }).name === 'string') {
+            const obj = ly as { name: string; visible?: boolean };
+            registerLayer(obj.name, typeof obj.visible === 'boolean' ? obj.visible : undefined);
+          }
+        }
+      }
+
       const features =
         parsed.type === 'FeatureCollection' && Array.isArray(parsed.features)
           ? parsed.features
@@ -1125,67 +1206,172 @@ export function parseImportInput(options: {
               ? [{ type: 'Feature', geometry: parsed, properties: {} }]
               : [];
 
-      features.forEach((f: Record<string, unknown>, idx: number) => {
-        const geom = f.geometry as { type?: string; coordinates?: unknown } | null;
-        const props = (f.properties as Record<string, unknown>) || {};
-        const name = String(props.name || props.title || `GeoJSON Point ${idx + 1}`).trim();
-        if (!geom || geom.type !== 'Point' || !Array.isArray(geom.coordinates)) {
-          skippedNonPointGeometries += 1;
-          skipped.push({
-            reason: `Skipped GeoJSON ${geom?.type || 'missing'} geometry (only Point features supported)`,
-            rawSnippet: name,
-          });
-          return;
-        }
-        const lng = Number(geom.coordinates[0]);
-        const lat = Number(geom.coordinates[1]);
-        if (!isValidLatLng(lat, lng)) {
-          skipped.push({
-            reason: 'Invalid WGS84 coordinates in GeoJSON Point',
-            rawSnippet: `${name}: [${geom.coordinates.slice(0, 2).join(', ')}]`,
-          });
-          return;
-        }
-        const cat = resolveCategoryFromHint(
-          String(props.category || props.type || ''),
-          categories,
-          defaultCategoryId,
-        );
-        const reservedGeoKeys = new Set([
-          'name', 'title', 'category', 'type', 'color', 'status',
-          'village', 'commune', 'district', 'province',
-          'placedescription', 'place', 'address', 'notes', 'description',
-          'surveydate', 'survey_date', 'responsiblestaff', 'staff',
-        ]);
-        const customFields: CustomFieldValues = {};
+      const reservedGeoKeys = new Set([
+        'id', 'name', 'title', 'category', 'type', 'layer', 'layername', 'layer_name',
+        'layerid', 'layervisible', 'folder', 'icon', 'color', 'fillcolor', 'strokewidth',
+        'fillopacity', 'opacity', 'status', 'coordinatesource', 'coordinate_source',
+        'accuracymeters', 'accuracy_meters', 'photocount', 'photo_count',
+        'createdat', 'created_at', 'updatedat', 'updated_at',
+        'village', 'commune', 'district', 'province',
+        'placedescription', 'place', 'address', 'notes', 'description',
+        'surveydate', 'survey_date', 'responsiblestaff', 'staff',
+      ]);
+
+      const extractCustomFields = (props: Record<string, unknown>): CustomFieldValues | undefined => {
+        const cf: CustomFieldValues = {};
         for (const [pk, pv] of Object.entries(props)) {
           if (reservedGeoKeys.has(pk.toLowerCase())) continue;
           if (pv === null || pv === undefined || pv === '') continue;
           const safeKey = pk.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || pk;
-          customFields[safeKey] = typeof pv === 'number' || typeof pv === 'boolean' ? pv : String(pv);
+          cf[safeKey] = typeof pv === 'number' || typeof pv === 'boolean' ? pv : String(pv);
         }
-        rawPoints.push({
-          tempId: `gj-${idx}-${Math.random().toString(36).slice(2, 7)}`,
-          name: name.slice(0, 160),
-          lat,
-          lng,
-          coordinateSource: 'geojson',
-          categoryId: cat.id,
-          color: normalizeHexColor(String(props.color || ''), cat.color),
-          status: normalizeStatus(String(props.status || '')),
-          village: String(props.village || ''),
-          commune: String(props.commune || ''),
-          district: String(props.district || ''),
-          province: String(props.province || ''),
-          placeDescription: String(props.placeDescription || props.place || props.address || ''),
-          notes: String(props.notes || props.description || ''),
-          surveyDate: String(props.surveyDate || props.survey_date || ''),
-          responsibleStaff: String(props.responsibleStaff || props.staff || ''),
-          customFields: Object.keys(customFields).length > 0 ? customFields : undefined,
-          flags: [],
+        return Object.keys(cf).length > 0 ? cf : undefined;
+      };
+
+      const validIconKeys = new Set<CategoryIconKey>([
+        'map-pin', 'droplet', 'graduation-cap', 'church', 'home', 'alert-triangle',
+        'check-circle', 'flag', 'star', 'circle', 'square', 'building-2', 'compass', 'bookmark',
+      ]);
+
+      features.forEach((f: Record<string, unknown>, idx: number) => {
+        const geom = f.geometry as { type?: string; coordinates?: unknown } | null;
+        const props = (f.properties as Record<string, unknown>) || {};
+        const name = String(props.name || props.title || `GeoJSON Feature ${idx + 1}`).trim();
+        const rawLayer = props.layer || props.layerName || props.layer_name || props.folder;
+        const layerName = typeof rawLayer === 'string' && rawLayer.trim() ? rawLayer.trim() : undefined;
+        if (layerName) registerLayer(layerName);
+
+        if (!geom || !Array.isArray(geom.coordinates)) {
+          skippedNonPointGeometries += 1;
+          skipped.push({
+            reason: `Skipped GeoJSON ${geom?.type || 'missing'} geometry`,
+            rawSnippet: name,
+          });
+          return;
+        }
+
+        if (geom.type === 'Point') {
+          const lng = Number(geom.coordinates[0]);
+          const lat = Number(geom.coordinates[1]);
+          if (!isValidLatLng(lat, lng)) {
+            skipped.push({
+              reason: 'Invalid WGS84 coordinates in GeoJSON Point',
+              rawSnippet: `${name}: [${geom.coordinates.slice(0, 2).join(', ')}]`,
+            });
+            return;
+          }
+          const cat = resolveCategoryFromHint(
+            String(props.category || props.type || layerName || ''),
+            categories,
+            defaultCategoryId,
+          );
+          const iconKey =
+            typeof props.icon === 'string' && validIconKeys.has(props.icon as CategoryIconKey)
+              ? (props.icon as CategoryIconKey)
+              : undefined;
+          rawPoints.push({
+            tempId: `gj-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+            name: name.slice(0, 160),
+            lat,
+            lng,
+            coordinateSource: 'geojson',
+            categoryId: cat.id,
+            color: normalizeHexColor(String(props.color || ''), cat.color),
+            iconKey,
+            layerName,
+            status: normalizeStatus(String(props.status || '')),
+            village: String(props.village || ''),
+            commune: String(props.commune || ''),
+            district: String(props.district || ''),
+            province: String(props.province || ''),
+            placeDescription: String(props.placeDescription || props.place || props.address || ''),
+            notes: String(props.notes || props.description || ''),
+            surveyDate: String(props.surveyDate || props.survey_date || ''),
+            responsibleStaff: String(props.responsibleStaff || props.staff || ''),
+            customFields: extractCustomFields(props),
+            flags: [],
+          });
+          return;
+        }
+
+        if (includeKmlVectors && geom.type === 'LineString') {
+          const coords: [number, number][] = [];
+          for (const pair of geom.coordinates as unknown[]) {
+            if (!Array.isArray(pair)) continue;
+            const lng = Number(pair[0]);
+            const lat = Number(pair[1]);
+            if (isValidLatLng(lat, lng)) coords.push([lat, lng]);
+          }
+          if (coords.length >= 2) {
+            vectors.push({
+              tempId: `gj-ln-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+              type: 'line',
+              name: name.slice(0, 160),
+              notes: String(props.notes || props.description || ''),
+              coordinates: coords,
+              color: normalizeHexColor(String(props.color || ''), '#0F766E'),
+              strokeWidth: Number(props.strokeWidth) > 0 ? Number(props.strokeWidth) : 3,
+              fillOpacity: 0,
+              opacity: typeof props.opacity === 'number' ? props.opacity : 1,
+              layerName,
+              customFields: extractCustomFields(props),
+            });
+            return;
+          }
+        }
+
+        if (includeKmlVectors && geom.type === 'Polygon') {
+          const outer = Array.isArray(geom.coordinates[0]) ? (geom.coordinates[0] as unknown[]) : [];
+          const coords: [number, number][] = [];
+          for (const pair of outer) {
+            if (!Array.isArray(pair)) continue;
+            const lng = Number(pair[0]);
+            const lat = Number(pair[1]);
+            if (isValidLatLng(lat, lng)) coords.push([lat, lng]);
+          }
+          if (
+            coords.length > 3 &&
+            coords[0][0] === coords[coords.length - 1][0] &&
+            coords[0][1] === coords[coords.length - 1][1]
+          ) {
+            coords.pop();
+          }
+          if (coords.length >= 3) {
+            const color = normalizeHexColor(String(props.color || ''), '#0F766E');
+            vectors.push({
+              tempId: `gj-pl-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+              type: 'polygon',
+              name: name.slice(0, 160),
+              notes: String(props.notes || props.description || ''),
+              coordinates: coords,
+              color,
+              fillColor: normalizeHexColor(String(props.fillColor || color), color),
+              strokeWidth: Number(props.strokeWidth) > 0 ? Number(props.strokeWidth) : 2,
+              fillOpacity: typeof props.fillOpacity === 'number' ? props.fillOpacity : 0.25,
+              opacity: typeof props.opacity === 'number' ? props.opacity : 1,
+              layerName,
+              customFields: extractCustomFields(props),
+            });
+            return;
+          }
+        }
+
+        skippedNonPointGeometries += 1;
+        skipped.push({
+          reason: `Skipped GeoJSON ${geom?.type || 'missing'} geometry (only Point features supported)`,
+          rawSnippet: name,
         });
       });
 
+      if (detectedLayerNames.length > 0) {
+        layerNames = detectedLayerNames;
+        messages.push(
+          `Detected ${detectedLayerNames.length} GeoJSON ${detectedLayerNames.length === 1 ? 'layer' : 'layers'}: ${detectedLayerNames.slice(0, 6).join(', ')}${detectedLayerNames.length > 6 ? ` +${detectedLayerNames.length - 6} more` : ''}.`,
+        );
+      }
+      if (Object.keys(detectedLayerVis).length > 0) {
+        layerVisibility = detectedLayerVis;
+      }
       if (skippedNonPointGeometries > 0) {
         messages.push(`Skipped ${skippedNonPointGeometries} non-point GeoJSON features.`);
       }
@@ -1210,7 +1396,8 @@ export function parseImportInput(options: {
         });
       } else {
         const nameIdx = findCol(['name', 'location_name', 'title', 'label', 'site', 'site_name']);
-        const catIdx = findCol(['category', 'type', 'layer', 'group']);
+        const layerIdx = findCol(['layer', 'layer_name', 'map_layer', 'layers', 'folder', 'folder_name']);
+        const catIdx = findCol(['category', 'type', 'group']);
         const colorIdx = findCol(['color', 'pin_color', 'colour']);
         const statusIdx = findCol(['status', 'verification_status', 'verification', 'state']);
         const villageIdx = findCol(['village']);
@@ -1221,6 +1408,9 @@ export function parseImportInput(options: {
         const notesIdx = findCol(['notes', 'note', 'description', 'comment', 'comments']);
         const dateIdx = findCol(['survey_date', 'surveydate', 'date']);
         const staffIdx = findCol(['staff', 'responsible_staff', 'responsiblestaff', 'surveyor', 'owner']);
+
+        const csvLayers: string[] = [];
+        const seenCsvLayers = new Set<string>();
 
         for (let r = 1; r < rows.length; r += 1) {
           const row = rows[r];
@@ -1238,8 +1428,18 @@ export function parseImportInput(options: {
             continue;
           }
 
+          const rawLayer = layerIdx >= 0 ? (row[layerIdx] || '').trim() : '';
+          const layerName = rawLayer || undefined;
+          if (layerName) {
+            const lk = layerName.toLowerCase();
+            if (!seenCsvLayers.has(lk)) {
+              seenCsvLayers.add(lk);
+              csvLayers.push(layerName);
+            }
+          }
+
           const cat = resolveCategoryFromHint(
-            catIdx >= 0 ? row[catIdx] : undefined,
+            catIdx >= 0 ? row[catIdx] : layerName,
             categories,
             defaultCategoryId,
           );
@@ -1251,6 +1451,7 @@ export function parseImportInput(options: {
             coordinateSource: 'csv',
             categoryId: cat.id,
             color: normalizeHexColor(colorIdx >= 0 ? row[colorIdx] : undefined, cat.color),
+            layerName,
             status: normalizeStatus(statusIdx >= 0 ? row[statusIdx] : undefined),
             village: villageIdx >= 0 ? row[villageIdx] || '' : '',
             commune: communeIdx >= 0 ? row[communeIdx] || '' : '',
@@ -1262,6 +1463,13 @@ export function parseImportInput(options: {
             responsibleStaff: staffIdx >= 0 ? row[staffIdx] || '' : '',
             flags: [],
           });
+        }
+
+        if (csvLayers.length > 0) {
+          layerNames = csvLayers;
+          messages.push(
+            `Detected ${csvLayers.length} CSV ${csvLayers.length === 1 ? 'layer' : 'layers'}: ${csvLayers.slice(0, 6).join(', ')}${csvLayers.length > 6 ? ` +${csvLayers.length - 6} more` : ''}.`,
+          );
         }
       }
     }

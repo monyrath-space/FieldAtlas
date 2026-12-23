@@ -9,6 +9,13 @@ import {
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  computeDriveStatus,
+  DRIVE_EXPIRING_SOON_MS,
+  DRIVE_TOKEN_TTL_MS,
+  DriveDisconnectReason,
+  DriveStatusSnapshot,
+} from '../utils/driveStatus';
 
 const app = initializeApp(firebaseConfig);
 
@@ -30,30 +37,98 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 // Keep Google Drive OAuth access token in memory ONLY (never localStorage/sessionStorage).
 let cachedDriveAccessToken: string | null = null;
+let cachedDriveExpiresAt: number | null = null;
+let cachedDriveReason: DriveDisconnectReason = 'initial';
+let driveWarningTimer: number | null = null;
+let driveExpiryTimer: number | null = null;
+let driveHealthCheckInFlight: Promise<DriveStatusSnapshot> | null = null;
 const tokenListeners = new Set<(token: string | null) => void>();
+const statusListeners = new Set<(snapshot: DriveStatusSnapshot) => void>();
+
+function clearDriveTimers() {
+  if (typeof window === 'undefined') return;
+  if (driveWarningTimer !== null) {
+    window.clearTimeout(driveWarningTimer);
+    driveWarningTimer = null;
+  }
+  if (driveExpiryTimer !== null) {
+    window.clearTimeout(driveExpiryTimer);
+    driveExpiryTimer = null;
+  }
+}
+
+export function getDriveTokenStatus(): DriveStatusSnapshot {
+  return computeDriveStatus({
+    hasToken: Boolean(cachedDriveAccessToken),
+    expiresAt: cachedDriveExpiresAt,
+    reason: cachedDriveReason,
+  });
+}
 
 function notifyTokenListeners(token: string | null) {
   tokenListeners.forEach((fn) => fn(token));
+  const snapshot = getDriveTokenStatus();
+  statusListeners.forEach((fn) => fn(snapshot));
+}
+
+function scheduleDriveTimers(expiresAt: number) {
+  clearDriveTimers();
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  const msUntilExpiry = expiresAt - now;
+  if (msUntilExpiry <= 0) {
+    clearDriveAccessToken('expired');
+    return;
+  }
+  const msUntilWarning = msUntilExpiry - DRIVE_EXPIRING_SOON_MS;
+  if (msUntilWarning > 0) {
+    driveWarningTimer = window.setTimeout(() => {
+      driveWarningTimer = null;
+      const snap = getDriveTokenStatus();
+      statusListeners.forEach((fn) => fn(snap));
+    }, msUntilWarning);
+  }
+  driveExpiryTimer = window.setTimeout(() => {
+    driveExpiryTimer = null;
+    clearDriveAccessToken('expired');
+  }, msUntilExpiry);
 }
 
 onAuthStateChanged(auth, (user) => {
   if (!user) {
+    clearDriveTimers();
     cachedDriveAccessToken = null;
+    cachedDriveExpiresAt = null;
+    cachedDriveReason = 'signed_out';
     notifyTokenListeners(null);
   }
 });
 
 export function getDriveAccessToken(): string | null {
+  if (cachedDriveAccessToken && cachedDriveExpiresAt && Date.now() >= cachedDriveExpiresAt) {
+    clearDriveAccessToken('expired');
+    return null;
+  }
   return cachedDriveAccessToken;
 }
 
-export function setDriveAccessToken(token: string | null): void {
+export function setDriveAccessToken(token: string | null, ttlMs = DRIVE_TOKEN_TTL_MS): void {
+  if (!token) {
+    clearDriveAccessToken('initial');
+    return;
+  }
   cachedDriveAccessToken = token;
+  cachedDriveExpiresAt = Date.now() + Math.max(60_000, ttlMs);
+  cachedDriveReason = 'none';
+  scheduleDriveTimers(cachedDriveExpiresAt);
   notifyTokenListeners(token);
 }
 
-export function clearDriveAccessToken(): void {
+export function clearDriveAccessToken(reason: DriveDisconnectReason = 'expired'): void {
+  clearDriveTimers();
   cachedDriveAccessToken = null;
+  cachedDriveExpiresAt = null;
+  cachedDriveReason = reason;
   notifyTokenListeners(null);
 }
 
@@ -64,15 +139,59 @@ export function subscribeDriveToken(listener: (token: string | null) => void): (
   };
 }
 
+export function subscribeDriveStatus(
+  listener: (snapshot: DriveStatusSnapshot) => void,
+): () => void {
+  statusListeners.add(listener);
+  return () => {
+    statusListeners.delete(listener);
+  };
+}
+
+export async function verifyDriveTokenHealth(): Promise<DriveStatusSnapshot> {
+  const token = getDriveAccessToken();
+  if (!token) return getDriveTokenStatus();
+  if (driveHealthCheckInFlight) return driveHealthCheckInFlight;
+
+  driveHealthCheckInFlight = (async () => {
+    try {
+      const res = await fetch(
+        'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)',
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (res.status === 401) {
+        clearDriveAccessToken('expired');
+      } else if (res.status === 403) {
+        clearDriveAccessToken('missing_scope');
+      }
+    } catch {
+      // Offline / transient network error — keep current token status until online again.
+    } finally {
+      driveHealthCheckInFlight = null;
+    }
+    return getDriveTokenStatus();
+  })();
+
+  return driveHealthCheckInFlight;
+}
+
 export async function signInWithGoogleAndDrive(): Promise<{
   user: User;
   accessToken: string | null;
+  driveConnected: boolean;
 }> {
   const result = await signInWithPopup(auth, googleProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   const token = credential?.accessToken || null;
-  setDriveAccessToken(token);
-  return { user: result.user, accessToken: token };
+  if (token) {
+    setDriveAccessToken(token);
+    const snap = await verifyDriveTokenHealth();
+    return { user: result.user, accessToken: getDriveAccessToken(), driveConnected: snap.connected };
+  }
+  clearDriveAccessToken('missing_scope');
+  return { user: result.user, accessToken: null, driveConnected: false };
 }
 
 export async function connectGoogleDrive(): Promise<string> {
@@ -82,9 +201,14 @@ export async function connectGoogleDrive(): Promise<string> {
     : await signInWithPopup(auth, googleProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   if (!credential?.accessToken) {
-    throw new Error('Google Drive permission was not granted. Please try again.');
+    clearDriveAccessToken('missing_scope');
+    throw new Error('Google Drive permission was not granted. Please allow Drive access and try again.');
   }
   setDriveAccessToken(credential.accessToken);
+  const snap = await verifyDriveTokenHealth();
+  if (!snap.connected) {
+    throw new Error(snap.detail);
+  }
   return credential.accessToken;
 }
 

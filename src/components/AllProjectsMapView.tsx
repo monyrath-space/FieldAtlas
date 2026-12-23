@@ -61,7 +61,7 @@ export function AllProjectsMapView({
   const activeProjects = useMemo(() => projects.filter((p) => !p.deletedAt), [projects]);
 
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
-    activeProjects.slice(0, 1).map((p) => p.id),
+    activeProjects.map((p) => p.id),
   );
   const [ownershipFilter, setOwnershipFilter] = useState<'all' | 'owned' | 'shared'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | VerificationStatus>('all');
