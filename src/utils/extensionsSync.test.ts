@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildChunkedExtensionsPayload,
   buildProjectExtensionsPayload,
+  estimateUtf8Bytes,
   findDuplicateProjectNames,
   FIRESTORE_EXTENSIONS_LIMITS,
+  mergeExtensionsChunks,
   resolveLoadedExtensions,
   sanitizeForFirestore,
+  splitStringByUtf8Bytes,
 } from './extensionsSync';
 import { DEFAULT_LAYER_STYLE } from '../types/atlas';
 import type { WorkspaceExtensionsState } from '../lib/workspaceExtensions';
@@ -183,4 +187,129 @@ test('findDuplicateProjectNames detects duplicate active project names case-inse
   assert.equal(dupes.has('hp mapping updated in 2026'), true);
   assert.equal(dupes.has('unique map'), false);
   assert.equal(dupes.has('deleted map'), false);
+});
+
+test('splitStringByUtf8Bytes respects UTF-8 byte limits without cutting Khmer or emoji code points', () => {
+  const sample = 'ចំណុចអណ្តូងទឹក💧'.repeat(200);
+  const chunks = splitStringByUtf8Bytes(sample, 100);
+  assert.ok(chunks.length > 5);
+  for (const chunk of chunks) {
+    assert.ok(estimateUtf8Bytes(chunk) <= 100);
+    // Ensure no lone UTF-16 surrogates remain
+    assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(chunk), false);
+  }
+  assert.equal(chunks.join(''), sample);
+});
+
+test('buildChunkedExtensionsPayload keeps small projects inline and chunks >2 MB Khmer projects losslessly', () => {
+  const now = '2026-12-25T00:00:00.000Z';
+  const small: WorkspaceExtensionsState = {
+    ...makeEmptyExt(),
+    featureLayerMap: { loc1: 'lay-1' },
+  };
+  const smallBuilt = buildChunkedExtensionsPayload('prj-small', small);
+  assert.equal(smallBuilt.chunks.length, 0);
+  assert.equal(smallBuilt.workspacePayload.chunkCount, 0);
+  assert.equal(smallBuilt.exceedsLimit, false);
+
+  // Build a realistic ~2.2 MB project with 4,500 features & Khmer field values
+  const featureLayerMap: WorkspaceExtensionsState['featureLayerMap'] = {};
+  const featureCustomFields: WorkspaceExtensionsState['featureCustomFields'] = {};
+  for (let i = 0; i < 4500; i += 1) {
+    const id = `loc_${i}`;
+    featureLayerMap[id] = `lay_${i % 7}`;
+    featureCustomFields[id] = {
+      village: `ភូមិទី ${i} ស្រុកអូរគ្រៀងសែនជ័យ`,
+      notes: `ព័ត៌មានលម្អិតស្នប់ទឹក ${i} — ស្ថានភាពល្អប្រសើរ ${'អ'.repeat(65)} 💧`,
+      code: `HP-${String(i).padStart(5, '0')}`,
+    };
+  }
+
+  const large: WorkspaceExtensionsState = {
+    ...makeEmptyExt(),
+    layers: Array.from({ length: 7 }, (_, i) => ({
+      id: `lay_${i}`,
+      mapId: 'prj-large',
+      name: `Layer ${i + 1}`,
+      parentId: null,
+      isGroup: false,
+      visible: true,
+      locked: false,
+      order: i,
+      color: '#0F766E',
+      icon: 'droplet',
+      style: { ...DEFAULT_LAYER_STYLE, color: '#0F766E', icon: 'droplet' },
+      createdAt: now,
+      updatedAt: now,
+    })),
+    featureLayerMap,
+    featureCustomFields,
+    formSchemas: [],
+    formTemplates: [],
+    vectorFeatures: [],
+    history: [],
+    attachments: [],
+  };
+
+  const built = buildChunkedExtensionsPayload('prj-large', large);
+  assert.equal(built.exceedsLimit, false);
+  assert.ok(built.byteSize > 2_000_000, `Expected >2 MB payload, got ${built.byteSize}`);
+  assert.ok(built.chunks.length >= 5, `Expected >=5 chunks, got ${built.chunks.length}`);
+  assert.equal(built.workspacePayload.chunkCount, built.chunks.length);
+  assert.equal(built.workspacePayload.layers.length, 7);
+  assert.deepEqual(built.workspacePayload.featureCustomFields, {});
+  assert.ok(estimateUtf8Bytes(JSON.stringify(built.workspacePayload)) < 350_000);
+  for (let i = 0; i < built.chunks.length; i += 1) {
+    assert.equal(built.chunks[i].id, `chunk_${i}`);
+    assert.equal(built.chunks[i].index, i);
+    assert.ok(estimateUtf8Bytes(built.chunks[i].data) <= FIRESTORE_EXTENSIONS_LIMITS.CHUNK_MAX_UTF8_BYTES);
+  }
+
+  const restored = mergeExtensionsChunks(
+    built.workspacePayload as unknown as Record<string, unknown>,
+    built.chunks.map((c) => c.data),
+  );
+  assert.equal(restored.layers.length, 7);
+  assert.equal(Object.keys(restored.featureLayerMap).length, 4500);
+  assert.equal(Object.keys(restored.featureCustomFields).length, 4500);
+  assert.deepEqual(restored.featureCustomFields.loc_4499, featureCustomFields.loc_4499);
+});
+
+test('buildChunkedExtensionsPayload overflows oversized layer metadata cleanly into chunks', () => {
+  const now = '2026-12-25T00:00:00.000Z';
+  const hugeIcon = `data:image/png;base64,${'A'.repeat(220_000)}`;
+  const ext: WorkspaceExtensionsState = {
+    ...makeEmptyExt(),
+    layers: [0, 1, 2, 3].map((i) => ({
+      id: `lay_${i}`,
+      mapId: 'prj-icons',
+      name: `Icon Layer ${i}`,
+      parentId: null,
+      isGroup: false,
+      visible: true,
+      locked: false,
+      order: i,
+      color: '#0F766E',
+      icon: 'map-pin',
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        color: '#0F766E',
+        icon: 'map-pin',
+        customIconDataUrl: hugeIcon,
+      },
+      createdAt: now,
+      updatedAt: now,
+    })),
+  };
+
+  const built = buildChunkedExtensionsPayload('prj-icons', ext);
+  assert.equal(built.exceedsLimit, false);
+  assert.equal(built.workspacePayload.layers.length, 0);
+  assert.ok(built.chunks.length >= 2);
+  const restored = mergeExtensionsChunks(
+    built.workspacePayload as unknown as Record<string, unknown>,
+    built.chunks.map((c) => c.data),
+  );
+  assert.equal(restored.layers.length, 4);
+  assert.equal(restored.layers[3].style?.customIconDataUrl, hugeIcon);
 });

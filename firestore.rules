@@ -266,7 +266,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'projectId', 'layers', 'featureLayerMap', 'featureCustomFields',
         'featureIcons', 'formSchemas', 'formTemplates', 'vectorFeatures',
-        'history', 'updatedAt'
+        'history', 'chunkCount', 'updatedAt'
       ])
       && data.projectId is string && data.projectId == projectId && isValidId(data.projectId)
       && data.layers is list && data.layers.size() <= 200
@@ -282,7 +282,18 @@ service cloud.firestore {
       && (data.vectorFeatures.size() == 0 || data.vectorFeatures[0] is map)
       && data.history is list && data.history.size() <= 250
       && (data.history.size() == 0 || data.history[0] is map)
+      && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 50))
       && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectExtensionChunk(data, projectId, extId) {
+      return data.keys().hasAll(['projectId', 'index', 'data', 'updatedAt'])
+        && data.keys().hasOnly(['projectId', 'index', 'data', 'updatedAt'])
+        && data.projectId is string && data.projectId == projectId && isValidId(data.projectId)
+        && data.index is int && data.index >= 0 && data.index < 50
+        && extId == 'chunk_' + string(data.index)
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 600000
+        && data.updatedAt is timestamp;
     }
 
     function isValidProjectBackup(data, backupId) {
@@ -571,27 +582,46 @@ service cloud.firestore {
       }
 
       match /extensions/{extId} {
-        allow get: if isValidId(projectId) && isValidId(extId) && extId == 'workspace'
+        allow get: if isValidId(projectId) && isValidId(extId)
+          && (extId == 'workspace' || extId.matches('^chunk_[0-9]{1,2}$'))
           && exists(/databases/$(database)/documents/projects/$(projectId))
           && canReadProject(get(/databases/$(database)/documents/projects/$(projectId)).data);
-        allow create: if isValidId(projectId) && isValidId(extId) && extId == 'workspace'
+        allow create: if isValidId(projectId) && isValidId(extId)
           && exists(/databases/$(database)/documents/projects/$(projectId))
           && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data)
-          && isValidProjectExtensions(incoming(), projectId)
-          && incoming().updatedAt == request.time;
-        allow update: if isValidId(projectId) && isValidId(extId) && extId == 'workspace'
+          && incoming().updatedAt == request.time
+          && (
+            (extId == 'workspace' && isValidProjectExtensions(incoming(), projectId))
+            || (extId.matches('^chunk_[0-9]{1,2}$') && isValidProjectExtensionChunk(incoming(), projectId, extId))
+          );
+        allow update: if isValidId(projectId) && isValidId(extId)
           && exists(/databases/$(database)/documents/projects/$(projectId))
           && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data)
-          && isValidProjectExtensions(incoming(), projectId)
           && incoming().projectId == existing().projectId
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'layers', 'featureLayerMap', 'featureCustomFields', 'featureIcons',
-            'formSchemas', 'formTemplates', 'vectorFeatures', 'history', 'updatedAt'
-          ]);
+          && (
+            (
+              extId == 'workspace'
+              && isValidProjectExtensions(incoming(), projectId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'layers', 'featureLayerMap', 'featureCustomFields', 'featureIcons',
+                'formSchemas', 'formTemplates', 'vectorFeatures', 'history', 'chunkCount', 'updatedAt'
+              ])
+            )
+            || (
+              extId.matches('^chunk_[0-9]{1,2}$')
+              && isValidProjectExtensionChunk(incoming(), projectId, extId)
+              && incoming().index == existing().index
+              && incoming().diff(existing()).affectedKeys().hasOnly(['data', 'updatedAt'])
+            )
+          );
         allow delete: if isValidId(projectId) && isValidId(extId)
           && exists(/databases/$(database)/documents/projects/$(projectId))
-          && (isSuperAdmin() || isProjectOwner(get(/databases/$(database)/documents/projects/$(projectId)).data));
+          && (
+            isSuperAdmin()
+            || isProjectOwner(get(/databases/$(database)/documents/projects/$(projectId)).data)
+            || (extId.matches('^chunk_[0-9]{1,2}$') && canEditProjectData(get(/databases/$(database)/documents/projects/$(projectId)).data))
+          );
       }
     }
 

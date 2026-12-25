@@ -212,9 +212,22 @@
         "formTemplates": { "type": "array" },
         "vectorFeatures": { "type": "array" },
         "history": { "type": "array" },
+        "chunkCount": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["projectId", "layers", "featureLayerMap", "featureCustomFields", "featureIcons", "formSchemas", "formTemplates", "vectorFeatures", "history", "updatedAt"]
+    },
+    "ProjectExtensionChunk": {
+      "title": "ProjectExtensionChunk",
+      "description": "UTF-8-safe overflow chunk holding serialized layers, custom fields, icons, or vectors when a project exceeds Firestore's 1 MB document limit.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "integer" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 600000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "index", "data", "updatedAt"]
     },
     "ProjectBackupSnapshot": {
       "title": "ProjectBackupSnapshot",
@@ -324,7 +337,7 @@
     },
     "/projects/{projectId}/extensions/{extId}": {
       "schema": { "$ref": "#/entities/ProjectExtensions" },
-      "description": "Lazy-loaded project layers, dynamic schemas, vector shapes, and feature history."
+      "description": "Lazy-loaded project layers, dynamic schemas, vector shapes, feature history (workspace), and overflow chunk documents (chunk_0..chunk_49)."
     },
     "/projectBackups/{backupId}": {
       "schema": { "$ref": "#/entities/ProjectBackupSnapshot" },

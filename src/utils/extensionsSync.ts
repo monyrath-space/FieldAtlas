@@ -10,7 +10,10 @@ export const FIRESTORE_EXTENSIONS_LIMITS = {
   MAX_FORM_TEMPLATES: 50,
   MAX_VECTOR_FEATURES: 500,
   MAX_HISTORY: 200,
-  SAFE_MAX_BYTES: 900_000,
+  SAFE_MAX_BYTES: 800_000,
+  INLINE_METADATA_MAX_BYTES: 350_000,
+  CHUNK_MAX_UTF8_BYTES: 400_000,
+  MAX_CHUNKS: 50,
 } as const;
 
 export interface FirestoreExtensionsPayload {
@@ -23,10 +26,26 @@ export interface FirestoreExtensionsPayload {
   formTemplates: WorkspaceExtensionsState['formTemplates'];
   vectorFeatures: WorkspaceExtensionsState['vectorFeatures'];
   history: WorkspaceExtensionsState['history'];
+  chunkCount?: number;
+}
+
+export interface FirestoreExtensionChunk {
+  id: string;
+  projectId: string;
+  index: number;
+  data: string;
 }
 
 export interface BuiltExtensionsPayload {
   payload: FirestoreExtensionsPayload;
+  byteSize: number;
+  trimmedHistoryCount: number;
+  exceedsLimit: boolean;
+}
+
+export interface BuiltChunkedExtensions {
+  workspacePayload: FirestoreExtensionsPayload;
+  chunks: FirestoreExtensionChunk[];
   byteSize: number;
   trimmedHistoryCount: number;
   exceedsLimit: boolean;
@@ -82,11 +101,55 @@ function clampRecordEntries<T>(record: Record<string, T> | undefined, maxEntries
   return out;
 }
 
-function estimateUtf8Bytes(input: string): number {
+export function estimateUtf8Bytes(input: string): number {
   if (typeof TextEncoder !== 'undefined') {
     return new TextEncoder().encode(input).length;
   }
-  return input.length;
+  let bytes = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const cp = input.codePointAt(i) ?? 0;
+    if (cp <= 0x7f) bytes += 1;
+    else if (cp <= 0x7ff) bytes += 2;
+    else if (cp <= 0xffff) bytes += 3;
+    else {
+      bytes += 4;
+      i += 1;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Splits a string into slices each strictly <= `maxUtf8Bytes` in UTF-8 encoding,
+ * never splitting a UTF-16 surrogate pair or multi-byte character (e.g. Khmer, emoji).
+ */
+export function splitStringByUtf8Bytes(
+  input: string,
+  maxUtf8Bytes: number = FIRESTORE_EXTENSIONS_LIMITS.CHUNK_MAX_UTF8_BYTES,
+): string[] {
+  if (!input) return [];
+  if (maxUtf8Bytes < 4) {
+    throw new Error('maxUtf8Bytes must be at least 4');
+  }
+  const chunks: string[] = [];
+  let start = 0;
+  let bytes = 0;
+  for (let i = 0; i < input.length; ) {
+    const cp = input.codePointAt(i) ?? 0;
+    const charUnits = cp > 0xffff ? 2 : 1;
+    const charBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + charBytes > maxUtf8Bytes && i > start) {
+      chunks.push(input.slice(start, i));
+      start = i;
+      bytes = 0;
+    }
+    bytes += charBytes;
+    i += charUnits;
+  }
+  if (start < input.length) {
+    chunks.push(input.slice(start));
+  }
+  return chunks;
 }
 
 /**
@@ -160,6 +223,172 @@ export function buildProjectExtensionsPayload(
     byteSize,
     trimmedHistoryCount,
     exceedsLimit: byteSize > safeMaxBytes,
+  };
+}
+
+/**
+ * Builds either a single inline `extensions/workspace` document (small projects)
+ * or a compact `extensions/workspace` document paired with UTF-8-safe overflow
+ * `extensions/chunk_0..N-1` documents when data exceeds Firestore's 1 MiB ceiling.
+ */
+export function buildChunkedExtensionsPayload(
+  projectId: string,
+  ext: WorkspaceExtensionsState,
+  options?: {
+    safeMaxBytes?: number;
+    chunkMaxUtf8Bytes?: number;
+    maxChunks?: number;
+  },
+): BuiltChunkedExtensions {
+  const safeMaxBytes = options?.safeMaxBytes ?? FIRESTORE_EXTENSIONS_LIMITS.SAFE_MAX_BYTES;
+  const chunkMaxUtf8Bytes =
+    options?.chunkMaxUtf8Bytes ?? FIRESTORE_EXTENSIONS_LIMITS.CHUNK_MAX_UTF8_BYTES;
+  const maxChunks = options?.maxChunks ?? FIRESTORE_EXTENSIONS_LIMITS.MAX_CHUNKS;
+
+  const built = buildProjectExtensionsPayload(projectId, ext, safeMaxBytes);
+  if (!built.exceedsLimit) {
+    return {
+      workspacePayload: {
+        ...built.payload,
+        chunkCount: 0,
+      },
+      chunks: [],
+      byteSize: built.byteSize,
+      trimmedHistoryCount: built.trimmedHistoryCount,
+      exceedsLimit: false,
+    };
+  }
+
+  const p = built.payload;
+  const stubWithInlineMeta: FirestoreExtensionsPayload = {
+    projectId,
+    layers: p.layers,
+    featureLayerMap: {},
+    featureCustomFields: {},
+    featureIcons: {},
+    formSchemas: p.formSchemas,
+    formTemplates: p.formTemplates,
+    vectorFeatures: [],
+    history: p.history,
+  };
+
+  const inlineMetaBytes = estimateUtf8Bytes(JSON.stringify(stubWithInlineMeta));
+  let workspacePayload: FirestoreExtensionsPayload;
+  let overflow: Record<string, unknown>;
+
+  if (inlineMetaBytes <= FIRESTORE_EXTENSIONS_LIMITS.INLINE_METADATA_MAX_BYTES) {
+    workspacePayload = stubWithInlineMeta;
+    overflow = {
+      featureLayerMap: p.featureLayerMap,
+      featureCustomFields: p.featureCustomFields,
+      featureIcons: p.featureIcons,
+      vectorFeatures: p.vectorFeatures,
+    };
+  } else {
+    // Even layer/schema/template styles are large — move them to overflow too.
+    workspacePayload = {
+      projectId,
+      layers: [],
+      featureLayerMap: {},
+      featureCustomFields: {},
+      featureIcons: {},
+      formSchemas: [],
+      formTemplates: [],
+      vectorFeatures: [],
+      history: [],
+    };
+    overflow = {
+      layers: p.layers,
+      featureLayerMap: p.featureLayerMap,
+      featureCustomFields: p.featureCustomFields,
+      featureIcons: p.featureIcons,
+      formSchemas: p.formSchemas,
+      formTemplates: p.formTemplates,
+      vectorFeatures: p.vectorFeatures,
+    };
+  }
+
+  const overflowJson = JSON.stringify(overflow);
+  const slices = splitStringByUtf8Bytes(overflowJson, chunkMaxUtf8Bytes);
+  const chunks: FirestoreExtensionChunk[] = slices.map((data, index) => ({
+    id: `chunk_${index}`,
+    projectId,
+    index,
+    data,
+  }));
+
+  workspacePayload.chunkCount = chunks.length;
+
+  return {
+    workspacePayload,
+    chunks,
+    byteSize: built.byteSize,
+    trimmedHistoryCount: built.trimmedHistoryCount,
+    exceedsLimit: chunks.length > maxChunks,
+  };
+}
+
+/**
+ * Reassembles a `WorkspaceExtensionsState` from a `workspace` document and
+ * its ordered overflow chunk strings (`chunk_0 .. chunk_{chunkCount-1}`).
+ */
+export function mergeExtensionsChunks(
+  workspaceData: Record<string, unknown>,
+  chunkStrings: string[],
+): WorkspaceExtensionsState {
+  let overflow: Record<string, unknown> = {};
+  if (chunkStrings.length > 0) {
+    const combined = chunkStrings.join('');
+    const parsed = JSON.parse(combined);
+    if (parsed && typeof parsed === 'object') {
+      overflow = parsed as Record<string, unknown>;
+    }
+  }
+
+  return {
+    layers: Array.isArray(overflow.layers)
+      ? (overflow.layers as WorkspaceExtensionsState['layers'])
+      : Array.isArray(workspaceData.layers)
+        ? (workspaceData.layers as WorkspaceExtensionsState['layers'])
+        : [],
+    featureLayerMap:
+      overflow.featureLayerMap && typeof overflow.featureLayerMap === 'object'
+        ? (overflow.featureLayerMap as WorkspaceExtensionsState['featureLayerMap'])
+        : workspaceData.featureLayerMap && typeof workspaceData.featureLayerMap === 'object'
+          ? (workspaceData.featureLayerMap as WorkspaceExtensionsState['featureLayerMap'])
+          : {},
+    featureCustomFields:
+      overflow.featureCustomFields && typeof overflow.featureCustomFields === 'object'
+        ? (overflow.featureCustomFields as WorkspaceExtensionsState['featureCustomFields'])
+        : workspaceData.featureCustomFields &&
+            typeof workspaceData.featureCustomFields === 'object'
+          ? (workspaceData.featureCustomFields as WorkspaceExtensionsState['featureCustomFields'])
+          : {},
+    featureIcons:
+      overflow.featureIcons && typeof overflow.featureIcons === 'object'
+        ? (overflow.featureIcons as WorkspaceExtensionsState['featureIcons'])
+        : workspaceData.featureIcons && typeof workspaceData.featureIcons === 'object'
+          ? (workspaceData.featureIcons as WorkspaceExtensionsState['featureIcons'])
+          : {},
+    formSchemas: Array.isArray(overflow.formSchemas)
+      ? (overflow.formSchemas as WorkspaceExtensionsState['formSchemas'])
+      : Array.isArray(workspaceData.formSchemas)
+        ? (workspaceData.formSchemas as WorkspaceExtensionsState['formSchemas'])
+        : [],
+    formTemplates: Array.isArray(overflow.formTemplates)
+      ? (overflow.formTemplates as WorkspaceExtensionsState['formTemplates'])
+      : Array.isArray(workspaceData.formTemplates)
+        ? (workspaceData.formTemplates as WorkspaceExtensionsState['formTemplates'])
+        : [],
+    vectorFeatures: Array.isArray(overflow.vectorFeatures)
+      ? (overflow.vectorFeatures as WorkspaceExtensionsState['vectorFeatures'])
+      : Array.isArray(workspaceData.vectorFeatures)
+        ? (workspaceData.vectorFeatures as WorkspaceExtensionsState['vectorFeatures'])
+        : [],
+    history: Array.isArray(workspaceData.history)
+      ? (workspaceData.history as WorkspaceExtensionsState['history'])
+      : [],
+    attachments: [],
   };
 }
 

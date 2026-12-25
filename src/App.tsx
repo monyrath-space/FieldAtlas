@@ -359,6 +359,7 @@ function FieldAtlasWorkspace() {
   const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
   const [selectedVectorId, setSelectedVectorId] = useState<string | null>(null);
   const [popupAnchor, setPopupAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [popupDismissed, setPopupDismissed] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [toolMode, setToolMode] = useState<InteractionToolMode>('select');
   const [measurementUnit, setMeasurementUnit] = useState<MeasurementUnit>('metric');
@@ -2940,15 +2941,18 @@ function FieldAtlasWorkspace() {
             setSelectedLocationId(id);
             setSelectedVectorId(null);
             setPopupAnchor(anchor);
+            setPopupDismissed(false);
           }}
           onSelectVector={(id, anchor) => {
             setSelectedVectorId(id);
             setSelectedLocationId(null);
             setPopupAnchor(anchor);
+            setPopupDismissed(false);
           }}
           onClearSelection={() => {
             setSelectedLocationId(null);
             setSelectedVectorId(null);
+            setPopupDismissed(false);
           }}
           onMoveLocation={(id, lat, lng) => {
             if (canEditActiveProject) void handleUpdateLocation(id, { lat, lng });
@@ -3166,11 +3170,13 @@ function FieldAtlasWorkspace() {
               onSelectLocation={(loc) => {
                 setSelectedLocationId(loc.id);
                 setSelectedVectorId(null);
+                setPopupDismissed(false);
                 setFocusTarget({ lat: loc.lat, lng: loc.lng, zoom: 16, key: Date.now() });
               }}
               onSelectVector={(vec) => {
                 setSelectedVectorId(vec.id);
                 setSelectedLocationId(null);
+                setPopupDismissed(false);
                 if (vec.coordinates[0]) {
                   setFocusTarget({
                     lat: vec.coordinates[0][0],
@@ -3452,97 +3458,113 @@ function FieldAtlasWorkspace() {
           </div>
         )}
 
-        {/* Contextual Pop-up */}
-        <ContextualPopup
-          location={selectedLocation}
-          vectorFeature={selectedVector}
-          anchorPoint={popupAnchor}
-          category={projectCategories.find((c) => c.id === selectedLocation?.categoryId)}
-          layers={mapLayers}
-          currentLayerId={selectedLayerId}
-          schemaFields={getSchemaFieldsFor(selectedLayerId)}
-          customValues={
-            selectedLocation
-              ? extensions.featureCustomFields[selectedLocation.id] || {}
-              : selectedVector?.customFields || {}
-          }
-          attachmentCount={selectedAttachments.length}
-          isLocked={selectedLayerLocked}
-          onClose={() => {
-            setSelectedLocationId(null);
-            setSelectedVectorId(null);
-          }}
-          onExpandWindow={() => openWindow('details')}
-          onEdit={() => openWindow('details')}
-          onRename={(nextName) => {
-            if (!canEditActiveProject) return;
-            if (selectedLocation) void handleUpdateLocation(selectedLocation.id, { name: nextName });
-            else if (selectedVector) {
-              setExtensions((prev) => ({
-                ...prev,
-                vectorFeatures: prev.vectorFeatures.map((v) =>
-                  v.id === selectedVector.id ? { ...v, name: nextName } : v,
-                ),
-              }));
+        {/* Contextual Pop-up (hidden when expanded details window is visible or dismissed) */}
+        {!popupDismissed && !(windows.details.open && !windows.details.minimized) && (
+          <ContextualPopup
+            location={selectedLocation}
+            vectorFeature={selectedVector}
+            anchorPoint={popupAnchor}
+            category={projectCategories.find((c) => c.id === selectedLocation?.categoryId)}
+            layers={mapLayers}
+            currentLayerId={selectedLayerId}
+            schemaFields={getSchemaFieldsFor(selectedLayerId)}
+            customValues={
+              selectedLocation
+                ? extensions.featureCustomFields[selectedLocation.id] || {}
+                : selectedVector?.customFields || {}
             }
-          }}
-          onStyle={() => {
-            setStyleTargetLayerId(selectedLayerId);
-            openWindow('style');
-          }}
-          onAttach={() => openWindow('details')}
-          onDuplicate={() => {
-            if (selectedLocation) void handleDuplicateLocation(selectedLocation);
-          }}
-          onMoveLayer={(lid) => {
-            if (!canEditActiveProject) return;
-            const targetName = lid
-              ? mapLayers.find((l) => l.id === lid)?.name || 'layer'
-              : 'Default map layer';
-            snapshotUndo();
-            if (selectedLocation) {
-              setExtensions((prev) => {
-                const flm = { ...prev.featureLayerMap };
-                if (lid) flm[selectedLocation.id] = lid;
-                else delete flm[selectedLocation.id];
-                return { ...prev, featureLayerMap: flm };
-              });
-              pushHistory(selectedLocation.id, 'layer_changed', `Moved to "${targetName}"`);
-              showToast(`Moved to "${targetName}".`, 'success');
-            } else if (selectedVector) {
-              setExtensions((prev) => ({
-                ...prev,
-                vectorFeatures: prev.vectorFeatures.map((v) =>
-                  v.id === selectedVector.id ? { ...v, layerId: lid } : v,
-                ),
-              }));
-              pushHistory(selectedVector.id, 'layer_changed', `Moved to "${targetName}"`);
-              showToast(`Moved to "${targetName}".`, 'success');
-            }
-          }}
-          onViewHistory={() => openWindow('history')}
-          onZoomTo={() => {
-            if (selectedLocation) {
-              setFocusTarget({
-                lat: selectedLocation.lat,
-                lng: selectedLocation.lng,
-                zoom: 17,
-                key: Date.now(),
-              });
-            } else if (selectedVector?.coordinates[0]) {
-              setFocusTarget({
-                lat: selectedVector.coordinates[0][0],
-                lng: selectedVector.coordinates[0][1],
-                zoom: 16,
-                key: Date.now(),
-              });
-            }
-          }}
-          onDelete={() => {
-            if (selectedLocation) requestDeleteLocation(selectedLocation.id);
-            else if (selectedVector) requestDeleteVector(selectedVector.id);
-          }}
-        />
+            attachmentCount={selectedAttachments.length}
+            isLocked={selectedLayerLocked}
+            onClose={() => {
+              setSelectedLocationId(null);
+              setSelectedVectorId(null);
+              setPopupDismissed(false);
+            }}
+            onExpandWindow={() => {
+              setPopupDismissed(true);
+              openWindow('details');
+            }}
+            onEdit={() => {
+              setPopupDismissed(true);
+              openWindow('details');
+            }}
+            onRename={(nextName) => {
+              if (!canEditActiveProject) return;
+              if (selectedLocation) void handleUpdateLocation(selectedLocation.id, { name: nextName });
+              else if (selectedVector) {
+                setExtensions((prev) => ({
+                  ...prev,
+                  vectorFeatures: prev.vectorFeatures.map((v) =>
+                    v.id === selectedVector.id ? { ...v, name: nextName } : v,
+                  ),
+                }));
+              }
+            }}
+            onStyle={() => {
+              setPopupDismissed(true);
+              setStyleTargetLayerId(selectedLayerId);
+              openWindow('style');
+            }}
+            onAttach={() => {
+              setPopupDismissed(true);
+              openWindow('details');
+            }}
+            onDuplicate={() => {
+              if (selectedLocation) void handleDuplicateLocation(selectedLocation);
+            }}
+            onMoveLayer={(lid) => {
+              if (!canEditActiveProject) return;
+              const targetName = lid
+                ? mapLayers.find((l) => l.id === lid)?.name || 'layer'
+                : 'Default map layer';
+              snapshotUndo();
+              if (selectedLocation) {
+                setExtensions((prev) => {
+                  const flm = { ...prev.featureLayerMap };
+                  if (lid) flm[selectedLocation.id] = lid;
+                  else delete flm[selectedLocation.id];
+                  return { ...prev, featureLayerMap: flm };
+                });
+                pushHistory(selectedLocation.id, 'layer_changed', `Moved to "${targetName}"`);
+                showToast(`Moved to "${targetName}".`, 'success');
+              } else if (selectedVector) {
+                setExtensions((prev) => ({
+                  ...prev,
+                  vectorFeatures: prev.vectorFeatures.map((v) =>
+                    v.id === selectedVector.id ? { ...v, layerId: lid } : v,
+                  ),
+                }));
+                pushHistory(selectedVector.id, 'layer_changed', `Moved to "${targetName}"`);
+                showToast(`Moved to "${targetName}".`, 'success');
+              }
+            }}
+            onViewHistory={() => {
+              setPopupDismissed(true);
+              openWindow('history');
+            }}
+            onZoomTo={() => {
+              if (selectedLocation) {
+                setFocusTarget({
+                  lat: selectedLocation.lat,
+                  lng: selectedLocation.lng,
+                  zoom: 17,
+                  key: Date.now(),
+                });
+              } else if (selectedVector?.coordinates[0]) {
+                setFocusTarget({
+                  lat: selectedVector.coordinates[0][0],
+                  lng: selectedVector.coordinates[0][1],
+                  zoom: 16,
+                  key: Date.now(),
+                });
+              }
+            }}
+            onDelete={() => {
+              if (selectedLocation) requestDeleteLocation(selectedLocation.id);
+              else if (selectedVector) requestDeleteVector(selectedVector.id);
+            }}
+          />
+        )}
 
         {/* Right-click menu */}
         <RightClickMenu

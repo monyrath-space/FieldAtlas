@@ -42,7 +42,9 @@ import {
   normalizeEmail,
 } from '../utils/projectAccess';
 import {
-  buildProjectExtensionsPayload,
+  buildChunkedExtensionsPayload,
+  FIRESTORE_EXTENSIONS_LIMITS,
+  mergeExtensionsChunks,
   resolveLoadedExtensions,
 } from '../utils/extensionsSync';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -857,25 +859,53 @@ export async function loadProjectDataLazy(
       extensionsReadFailed = true;
       console.error(`[FieldAtlas] Failed to read extensions for ${projectId}:`, extReadError);
     } else if (extSnap && extSnap.exists()) {
-      const ed = extSnap.data();
-      remoteExtensions = {
-        layers: Array.isArray(ed.layers) ? ed.layers : [],
-        featureLayerMap:
-          ed.featureLayerMap && typeof ed.featureLayerMap === 'object' ? ed.featureLayerMap : {},
-        featureCustomFields:
-          ed.featureCustomFields && typeof ed.featureCustomFields === 'object'
-            ? ed.featureCustomFields
-            : {},
-        featureIcons:
-          ed.featureIcons && typeof ed.featureIcons === 'object' ? ed.featureIcons : {},
-        formSchemas: Array.isArray(ed.formSchemas) ? ed.formSchemas : [],
-        formTemplates: Array.isArray(ed.formTemplates) ? ed.formTemplates : [],
-        vectorFeatures: Array.isArray(ed.vectorFeatures) ? ed.vectorFeatures : [],
-        history: Array.isArray(ed.history) ? ed.history : [],
-        attachments: [],
-      };
+      const ed = extSnap.data() as Record<string, unknown>;
+      const chunkCount =
+        typeof ed.chunkCount === 'number' && Number.isInteger(ed.chunkCount) && ed.chunkCount > 0
+          ? Math.min(ed.chunkCount, FIRESTORE_EXTENSIONS_LIMITS.MAX_CHUNKS)
+          : 0;
+      if (chunkCount > 0) {
+        const chunkSnaps = await Promise.all(
+          Array.from({ length: chunkCount }, (_, idx) =>
+            getDoc(doc(db, `projects/${projectId}/extensions/chunk_${idx}`)).catch((err) => {
+              extReadError = err;
+              return null;
+            }),
+          ),
+        );
+        const chunkStrings: string[] = [];
+        let missingChunk = false;
+        for (let idx = 0; idx < chunkCount; idx += 1) {
+          const cs = chunkSnaps[idx];
+          const dataStr = cs && cs.exists() ? cs.data().data : null;
+          if (typeof dataStr !== 'string') {
+            missingChunk = true;
+            break;
+          }
+          chunkStrings.push(dataStr);
+        }
+        if (extReadError || missingChunk) {
+          extensionsReadFailed = true;
+          console.error(`[FieldAtlas] Failed to read extension chunks for ${projectId}`, extReadError);
+        } else {
+          try {
+            remoteExtensions = mergeExtensionsChunks(ed, chunkStrings);
+            lastKnownChunkCount.set(projectId, chunkCount);
+            lastChunkStringsByProject.set(projectId, chunkStrings);
+          } catch (parseErr) {
+            extensionsReadFailed = true;
+            console.error(`[FieldAtlas] Failed to parse extension chunks for ${projectId}:`, parseErr);
+          }
+        }
+      } else {
+        remoteExtensions = mergeExtensionsChunks(ed, []);
+        lastKnownChunkCount.set(projectId, 0);
+        lastChunkStringsByProject.set(projectId, []);
+      }
     } else {
       remoteExtensions = { ...EMPTY_EXTENSIONS };
+      lastKnownChunkCount.set(projectId, 0);
+      lastChunkStringsByProject.set(projectId, []);
     }
 
     const cached = extensionsReadFailed ? await loadProjectCacheAsync(projectId) : null;
@@ -1201,17 +1231,16 @@ export async function duplicateProjectRecord(
     await batch.commit();
   }
 
-  await setDoc(doc(db, `projects/${newProjectId}/extensions/workspace`), {
-    projectId: newProjectId,
-    layers: clonedLayers.slice(0, 200),
+  await projectSaveExtensions(newProjectId, {
+    layers: clonedLayers,
     featureLayerMap,
     featureCustomFields,
     featureIcons,
-    formSchemas: clonedSchemas.slice(0, 100),
-    formTemplates: data.extensions.formTemplates.slice(0, 50),
-    vectorFeatures: clonedVectors.slice(0, 500),
+    formSchemas: clonedSchemas,
+    formTemplates: data.extensions.formTemplates,
+    vectorFeatures: clonedVectors,
     history: [],
-    updatedAt: serverTimestamp(),
+    attachments: [],
   });
 
   void logActivityEvent({
@@ -1449,7 +1478,7 @@ export async function deleteProjectPermanently(
       refs.slice(i, i + 300).forEach((r) => batch.delete(r));
       await batch.commit();
     }
-    await deleteDoc(doc(db, `${projectPath}/extensions/workspace`)).catch(() => {});
+    await deleteProjectExtensions(project.id);
     await deleteDoc(doc(db, projectPath));
     clearProjectCache(project.id);
 
@@ -1582,9 +1611,36 @@ export async function projectClearAllLocations(
   }
 }
 
+const lastKnownChunkCount = new Map<string, number>();
+const lastChunkStringsByProject = new Map<string, string[]>();
+
+async function deleteProjectExtensions(projectId: string): Promise<void> {
+  const wsRef = doc(db, `projects/${projectId}/extensions/workspace`);
+  let chunkCount = lastKnownChunkCount.get(projectId) ?? 0;
+  try {
+    const snap = await getDoc(wsRef);
+    if (snap.exists()) {
+      const c = snap.data().chunkCount;
+      if (typeof c === 'number' && Number.isInteger(c) && c > chunkCount) {
+        chunkCount = Math.min(c, FIRESTORE_EXTENSIONS_LIMITS.MAX_CHUNKS);
+      }
+    }
+  } catch {
+    // Best-effort lookup
+  }
+  await Promise.all(
+    Array.from({ length: chunkCount }, (_, idx) =>
+      deleteDoc(doc(db, `projects/${projectId}/extensions/chunk_${idx}`)).catch(() => {}),
+    ),
+  );
+  await deleteDoc(wsRef).catch(() => {});
+  lastKnownChunkCount.delete(projectId);
+  lastChunkStringsByProject.delete(projectId);
+}
+
 export async function cleanupOrphanedEmptyProject(projectId: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, `projects/${projectId}/extensions/workspace`)).catch(() => {});
+    await deleteProjectExtensions(projectId);
     await deleteDoc(doc(db, `projects/${projectId}`));
     clearProjectCache(projectId);
   } catch {
@@ -1597,24 +1653,67 @@ export async function projectSaveExtensions(
   ext: WorkspaceExtensionsState,
 ): Promise<{ byteSize: number; trimmedHistoryCount: number }> {
   const path = `projects/${projectId}/extensions/workspace`;
-  const built = buildProjectExtensionsPayload(projectId, ext);
+  const built = buildChunkedExtensionsPayload(projectId, ext);
   if (built.exceedsLimit) {
     const mb = (built.byteSize / (1024 * 1024)).toFixed(2);
+    const maxMb = (
+      (FIRESTORE_EXTENSIONS_LIMITS.MAX_CHUNKS * FIRESTORE_EXTENSIONS_LIMITS.CHUNK_MAX_UTF8_BYTES) /
+      (1024 * 1024)
+    ).toFixed(0);
     throw new Error(
-      `Layers and field data (${mb} MB) exceed the 1 MB cloud sync limit. Export a JSON backup first, then remove large custom icons or unused custom fields.`,
+      `Layers and field data (${mb} MB) exceed the ${maxMb} MB cloud sync limit. Export a JSON backup first, then remove large custom icons or unused custom fields.`,
     );
   }
+
+  const prevChunkCount = lastKnownChunkCount.get(projectId) ?? 0;
+  const prevChunks = lastChunkStringsByProject.get(projectId) ?? [];
+
   try {
+    // Write overflow chunks FIRST (only changed slices) so workspace.chunkCount never dangles.
+    if (built.chunks.length > 0) {
+      const changedChunks = built.chunks.filter((c) => prevChunks[c.index] !== c.data);
+      for (let i = 0; i < changedChunks.length; i += 5) {
+        await Promise.all(
+          changedChunks.slice(i, i + 5).map((chunk) =>
+            setDoc(doc(db, `projects/${projectId}/extensions/${chunk.id}`), {
+              projectId: chunk.projectId,
+              index: chunk.index,
+              data: chunk.data,
+              updatedAt: serverTimestamp(),
+            }),
+          ),
+        );
+      }
+    }
+
     await setDoc(doc(db, path), {
-      ...built.payload,
+      ...built.workspacePayload,
       updatedAt: serverTimestamp(),
     });
+
+    // Clean up any stale trailing chunks from an earlier larger save (best effort).
+    if (prevChunkCount > built.chunks.length) {
+      const deletes: Promise<void>[] = [];
+      for (let idx = built.chunks.length; idx < prevChunkCount; idx += 1) {
+        deletes.push(
+          deleteDoc(doc(db, `projects/${projectId}/extensions/chunk_${idx}`)).catch(() => {}),
+        );
+      }
+      void Promise.all(deletes);
+    }
+
+    lastKnownChunkCount.set(projectId, built.chunks.length);
+    lastChunkStringsByProject.set(
+      projectId,
+      built.chunks.map((c) => c.data),
+    );
+
     return {
       byteSize: built.byteSize,
       trimmedHistoryCount: built.trimmedHistoryCount,
     };
   } catch (err) {
-    console.error(`[FieldAtlas] Failed to save extensions for ${projectId} (${built.byteSize} bytes):`, err);
+    console.error(`[FieldAtlas] Failed to save extensions for ${projectId} (${built.byteSize} bytes, ${built.chunks.length} chunks):`, err);
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
