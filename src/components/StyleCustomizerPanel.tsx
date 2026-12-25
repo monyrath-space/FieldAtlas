@@ -15,6 +15,12 @@ import {
   PIN_COLOR_PALETTE,
   StyleRule,
 } from '../types/atlas';
+import {
+  DEFAULT_LABEL_BG_OPACITY,
+  DEFAULT_LABEL_FONT_SIZE,
+  MAX_LABEL_FONT_SIZE,
+  MIN_LABEL_FONT_SIZE,
+} from '../utils/pinLabelStyle';
 
 interface StyleCustomizerPanelProps {
   layers: MapLayer[];
@@ -96,6 +102,13 @@ export function StyleCustomizerPanel({
     style.opacity,
     style.customIconDataUrl,
     style.showLabel ? style.labelField || 'Label' : undefined,
+    undefined,
+    style.showLabel
+      ? {
+          fontSize: style.labelFontSize ?? DEFAULT_LABEL_FONT_SIZE,
+          bgOpacity: style.labelBgOpacity ?? DEFAULT_LABEL_BG_OPACITY,
+        }
+      : undefined,
   );
 
   const ruleFieldOptions = [
@@ -435,6 +448,7 @@ export function StyleCustomizerPanel({
                 type="checkbox"
                 checked={style.showLabel}
                 onChange={(e) => commit({ showLabel: e.target.checked })}
+                className="accent-teal-600"
               />
               <span>Show labels</span>
             </label>
@@ -451,6 +465,79 @@ export function StyleCustomizerPanel({
               <option value="dotted">Dotted line</option>
             </select>
           </div>
+
+          {style.showLabel && (() => {
+            const labelFontSize = style.labelFontSize ?? DEFAULT_LABEL_FONT_SIZE;
+            const labelBgOpacity = style.labelBgOpacity ?? DEFAULT_LABEL_BG_OPACITY;
+            const isTransparent = labelBgOpacity <= 0.05;
+            const hasOverride =
+              typeof style.labelFontSize === 'number' ||
+              typeof style.labelBgOpacity === 'number';
+            return (
+              <div className="rounded-xl border border-slate-900/10 dark:border-white/10 bg-slate-900/[0.03] dark:bg-white/[0.04] p-2.5 space-y-2">
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">Text size</span>
+                      <span className="font-mono tabular-nums">{labelFontSize}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={MIN_LABEL_FONT_SIZE}
+                      max={MAX_LABEL_FONT_SIZE}
+                      step={1}
+                      value={labelFontSize}
+                      onChange={(e) => commit({ labelFontSize: Number(e.target.value) })}
+                      className="w-full accent-teal-600"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">Label bg</span>
+                      <span className="font-mono tabular-nums">
+                        {isTransparent ? 'Clear' : `${Math.round(labelBgOpacity * 100)}%`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      value={labelBgOpacity}
+                      onChange={(e) => commit({ labelBgOpacity: Number(e.target.value) })}
+                      className="w-full accent-teal-600"
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isTransparent}
+                      onChange={(e) =>
+                        commit({
+                          labelBgOpacity: e.target.checked ? 0 : DEFAULT_LABEL_BG_OPACITY,
+                        })
+                      }
+                      className="accent-teal-600"
+                    />
+                    <span>Transparent background</span>
+                  </label>
+                  {hasOverride && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commit({ labelFontSize: undefined, labelBgOpacity: undefined })
+                      }
+                      className="text-[10px] text-slate-500 hover:text-teal-700 dark:hover:text-teal-300 cursor-pointer"
+                    >
+                      Use default
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {style.mode === 'rule_based' && (
             <div className="pt-2 border-t border-slate-900/10 dark:border-white/10 space-y-2">

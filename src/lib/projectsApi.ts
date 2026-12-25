@@ -47,6 +47,11 @@ import {
   mergeExtensionsChunks,
   resolveLoadedExtensions,
 } from '../utils/extensionsSync';
+import {
+  BatchCommitPartialError,
+  commitBatchesWithTimeout,
+  withTimeout,
+} from '../utils/cloudBatch';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { idbDeletePhoto, idbGetAllPhotos, idbGetPhoto, idbSavePhoto } from './photoCache';
 import {
@@ -1542,23 +1547,32 @@ export async function projectBatchCreateLocations(
   locations: LocationRecord[],
   onProgress?: (done: number, total: number) => void,
 ): Promise<void> {
-  const chunkSize = 150;
-  const total = locations.length;
-  for (let i = 0; i < total; i += chunkSize) {
-    const chunk = locations.slice(i, i + chunkSize);
-    const batch = writeBatch(db);
-    chunk.forEach((loc) => {
-      batch.set(
-        doc(db, `projects/${projectId}/locations/${loc.id}`),
-        locationToFirestore({ ...loc, version: 1 }, projectId, true),
-      );
+  try {
+    await commitBatchesWithTimeout({
+      items: locations,
+      onProgress,
+      commitChunk: async (chunk) => {
+        const batch = writeBatch(db);
+        chunk.forEach((loc) => {
+          batch.set(
+            doc(db, `projects/${projectId}/locations/${loc.id}`),
+            locationToFirestore({ ...loc, version: 1 }, projectId, true),
+          );
+        });
+        await batch.commit();
+      },
     });
-    try {
-      await batch.commit();
-      onProgress?.(Math.min(i + chunk.length, total), total);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `projects/${projectId}/locations`);
+  } catch (err) {
+    if (err instanceof BatchCommitPartialError) {
+      if (!err.timedOut) {
+        console.error(
+          `[FieldAtlas] Batch create failed on projects/${projectId}/locations (${err.committedCount} committed, ${err.remainingItems.length} remaining):`,
+          err.cause ?? err,
+        );
+      }
+      throw err;
     }
+    handleFirestoreError(err, OperationType.WRITE, `projects/${projectId}/locations`);
   }
 }
 
@@ -1673,23 +1687,31 @@ export async function projectSaveExtensions(
     if (built.chunks.length > 0) {
       const changedChunks = built.chunks.filter((c) => prevChunks[c.index] !== c.data);
       for (let i = 0; i < changedChunks.length; i += 5) {
-        await Promise.all(
-          changedChunks.slice(i, i + 5).map((chunk) =>
-            setDoc(doc(db, `projects/${projectId}/extensions/${chunk.id}`), {
-              projectId: chunk.projectId,
-              index: chunk.index,
-              data: chunk.data,
-              updatedAt: serverTimestamp(),
-            }),
+        await withTimeout(
+          Promise.all(
+            changedChunks.slice(i, i + 5).map((chunk) =>
+              setDoc(doc(db, `projects/${projectId}/extensions/${chunk.id}`), {
+                projectId: chunk.projectId,
+                index: chunk.index,
+                data: chunk.data,
+                updatedAt: serverTimestamp(),
+              }),
+            ),
           ),
+          25_000,
+          'Cloud save timed out while saving layer data.',
         );
       }
     }
 
-    await setDoc(doc(db, path), {
-      ...built.workspacePayload,
-      updatedAt: serverTimestamp(),
-    });
+    await withTimeout(
+      setDoc(doc(db, path), {
+        ...built.workspacePayload,
+        updatedAt: serverTimestamp(),
+      }),
+      25_000,
+      'Cloud save timed out while saving layer metadata.',
+    );
 
     // Clean up any stale trailing chunks from an earlier larger save (best effort).
     if (prevChunkCount > built.chunks.length) {

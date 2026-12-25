@@ -138,6 +138,8 @@ export interface AppearancePrefs {
   uiScale: UiScale;
   basemap: BasemapLayer;
   showLabels: boolean;
+  labelFontSize: number; // 8..24 px
+  labelBgOpacity: number; // 0..1 (0 = transparent)
   showHoverTooltips: boolean;
   clusterEnabled: boolean;
   iconScale: number; // 0.5..2.0 multiplier on top of zoom-responsive pin size
@@ -150,6 +152,8 @@ export const DEFAULT_APPEARANCE_PREFS: AppearancePrefs = {
   uiScale: 'default',
   basemap: 'street',
   showLabels: false,
+  labelFontSize: 10,
+  labelBgOpacity: 0.88,
   showHoverTooltips: true,
   clusterEnabled: true,
   iconScale: 1,
@@ -203,6 +207,8 @@ export interface LayerStyleConfig {
   fillOpacity: number; // 0..0.9
   showLabel: boolean;
   labelField: string; // 'name' or custom field key
+  labelFontSize?: number; // 8..24 px (optional override of appearance default)
+  labelBgOpacity?: number; // 0..1 (0 = transparent; optional override of appearance default)
   rules: StyleRule[];
 }
 

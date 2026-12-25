@@ -87,6 +87,7 @@ import {
   resolveUserProjectRole,
   updateProjectStatsInList,
 } from './utils/projectAccess';
+import { BatchCommitPartialError } from './utils/cloudBatch';
 import {
   auth,
   connectGoogleDrive,
@@ -1222,18 +1223,36 @@ function FieldAtlasWorkspace() {
   }, [isOnline, offlineModePref, user, flushOfflineQueue]);
 
   const queueOrRunCloud = useCallback(
-    async (op: OfflineQueueOpInput, fn: () => Promise<unknown>) => {
-      if (!user) return;
+    async (
+      op: OfflineQueueOpInput,
+      fn: () => Promise<unknown>,
+    ): Promise<'synced' | 'queued'> => {
+      if (!user) return 'queued';
       if (effectivelyOffline) {
         const nextQueue = enqueueOfflineOp(user.uid, op);
         setPendingSyncCount(nextQueue.length);
-        return;
+        return 'queued';
       }
       try {
         await fn();
-      } catch {
-        const nextQueue = enqueueOfflineOp(user.uid, op);
+        return 'synced';
+      } catch (err) {
+        let queueOp: OfflineQueueOpInput = op;
+        if (
+          err instanceof BatchCommitPartialError &&
+          op.type === 'batch_create_locations' &&
+          Array.isArray(err.remainingItems) &&
+          err.remainingItems.length > 0
+        ) {
+          queueOp = {
+            ...op,
+            locations: err.remainingItems as LocationRecord[],
+          };
+        }
+        console.warn('[FieldAtlas] Cloud write queued for retry:', err);
+        const nextQueue = enqueueOfflineOp(user.uid, queueOp);
         setPendingSyncCount(nextQueue.length);
+        return 'queued';
       }
     },
     [user, effectivelyOffline],
@@ -1998,22 +2017,22 @@ function FieldAtlasWorkspace() {
       }
 
       setFitRequestKey((k) => k + 1);
+      let syncOutcome: 'synced' | 'queued' = 'synced';
       if (created.length > 0) {
         onProgress?.({
-          label: effectivelyOffline ? 'Saved locally for offline use…' : 'Saving to cloud…',
-          current: Math.round(total * 0.5),
-          total: Math.max(1, total),
+          label: effectivelyOffline
+            ? 'Saved locally for offline use…'
+            : `Saving to cloud (0/${created.length})…`,
+          current: 0,
+          total: created.length,
         });
-        await queueOrRunCloud(
+        syncOutcome = await queueOrRunCloud(
           { type: 'batch_create_locations', locations: created },
           () =>
             projectBatchCreateLocations(currentProject.id, created, (done, tot) => {
-              const half =
-                Math.round(tot * 0.5) +
-                Math.round((done / Math.max(1, tot)) * (tot - Math.round(tot * 0.5)));
               onProgress?.({
                 label: `Saving to cloud (${done}/${tot})…`,
-                current: half,
+                current: done,
                 total: tot,
               });
             }),
@@ -2029,7 +2048,7 @@ function FieldAtlasWorkspace() {
         targetId: currentProject.id,
         targetName: currentProject.name,
         ownerUid: currentProject.ownerId,
-        details: `Imported ${created.length} pins, ${createdVectors.length} shapes${createdLayers.length > 0 ? `, and ${createdLayers.length} layers` : ''} into "${currentProject.name}"`,
+        details: `Imported ${created.length} pins, ${createdVectors.length} shapes${createdLayers.length > 0 ? `, and ${createdLayers.length} layers` : ''} into "${currentProject.name}"${syncOutcome === 'queued' ? ' (queued for cloud sync)' : ''}`,
       });
 
       const summaryParts = [
@@ -2041,7 +2060,14 @@ function FieldAtlasWorkspace() {
           ? `${createdLayers.length} ${createdLayers.length === 1 ? 'layer' : 'layers'}`
           : '',
       ].filter(Boolean);
-      showToast(`Imported ${summaryParts.join(', ')}.`, 'success');
+      if (syncOutcome === 'queued') {
+        showToast(
+          `Imported ${summaryParts.join(', ')} locally. Cloud sync is queued and will retry automatically.`,
+          'info',
+        );
+      } else {
+        showToast(`Imported ${summaryParts.join(', ')}.`, 'success');
+      }
     },
     [
       currentProject,
@@ -2080,11 +2106,13 @@ function FieldAtlasWorkspace() {
         points,
         customFieldDefs,
         (info) => {
-          const isCloud = info.label.startsWith('Saving to cloud');
+          const isCloud =
+            info.label.startsWith('Saving to cloud') ||
+            info.label.startsWith('Saved locally');
           const pct =
             info.total > 0
               ? isCloud
-                ? Math.round((info.current / info.total) * 100)
+                ? 50 + Math.round((info.current / info.total) * 50)
                 : Math.round((info.current / info.total) * 50)
               : 50;
           task.update({

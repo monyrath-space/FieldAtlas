@@ -31,6 +31,7 @@ import {
   getPinPixelSize,
   shouldUseFastCanvasMarkers,
 } from '../utils/mapClusters';
+import { isDarkBasemap } from '../utils/pinLabelStyle';
 import {
   createClusterSvgMarkup,
   createPinSvgMarkup,
@@ -768,6 +769,13 @@ export function MapCanvas({
       }
 
       const showLabel = appearance.showLabels || Boolean(layer?.style?.showLabel);
+      const labelStyle = showLabel
+        ? {
+            fontSize: layer?.style?.labelFontSize ?? appearance.labelFontSize,
+            bgOpacity: layer?.style?.labelBgOpacity ?? appearance.labelBgOpacity,
+            onDarkBasemap: isDarkBasemap(appearance.basemap),
+          }
+        : undefined;
 
       const layerRank = layerId ? (layerRanks.get(layerId) ?? 999) : 999;
       const marker = L.marker([loc.lat, loc.lng], {
@@ -783,7 +791,8 @@ export function MapCanvas({
             resolved.opacity,
             resolved.customIconDataUrl,
             showLabel ? loc.name : undefined,
-          sequenceByLocationId.get(loc.id),
+            sequenceByLocationId.get(loc.id),
+            labelStyle,
           ),
           iconSize: [sizePx, sizePx],
           iconAnchor: [sizePx / 2, sizePx / 2],
@@ -849,6 +858,9 @@ export function MapCanvas({
     cullTick,
     toolMode,
     appearance.showLabels,
+    appearance.labelFontSize,
+    appearance.labelBgOpacity,
+    appearance.basemap,
     appearance.showHoverTooltips,
     appearance.clusterEnabled,
     appearance.iconScale,

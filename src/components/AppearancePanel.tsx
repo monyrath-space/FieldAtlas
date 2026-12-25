@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { Layers, MapPin, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import {
   AppearancePrefs,
@@ -5,6 +6,14 @@ import {
   ThemeMode,
   UiScale,
 } from '../types/atlas';
+import {
+  DEFAULT_LABEL_BG_OPACITY,
+  DEFAULT_LABEL_FONT_SIZE,
+  MAX_LABEL_FONT_SIZE,
+  MIN_LABEL_FONT_SIZE,
+  isDarkBasemap,
+  resolvePinLabelStyle,
+} from '../utils/pinLabelStyle';
 
 interface AppearancePanelProps {
   prefs: AppearancePrefs;
@@ -133,6 +142,96 @@ export function AppearancePanel({
             className="accent-teal-600"
           />
         </label>
+        <div className="rounded-xl border border-slate-900/10 dark:border-white/10 bg-slate-900/[0.03] dark:bg-white/[0.04] p-2.5 space-y-2.5">
+          {(() => {
+            const labelFontSize = prefs.labelFontSize ?? DEFAULT_LABEL_FONT_SIZE;
+            const labelBgOpacity = prefs.labelBgOpacity ?? DEFAULT_LABEL_BG_OPACITY;
+            const isTransparent = labelBgOpacity <= 0.05;
+            const onDarkMap = isDarkBasemap(prefs.basemap);
+            const previewStyle = resolvePinLabelStyle({
+              fontSize: labelFontSize,
+              bgOpacity: labelBgOpacity,
+              onDarkBasemap: onDarkMap,
+            });
+            return (
+              <>
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">Label text size</span>
+                    <span className="font-mono tabular-nums">{labelFontSize}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={MIN_LABEL_FONT_SIZE}
+                    max={MAX_LABEL_FONT_SIZE}
+                    step={1}
+                    value={labelFontSize}
+                    onChange={(e) => update({ labelFontSize: Number(e.target.value) })}
+                    className="w-full accent-teal-600"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">Label background</span>
+                    <span className="font-mono tabular-nums">
+                      {isTransparent ? 'Transparent' : `${Math.round(labelBgOpacity * 100)}%`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.04}
+                    value={labelBgOpacity}
+                    onChange={(e) => update({ labelBgOpacity: Number(e.target.value) })}
+                    className="w-full accent-teal-600"
+                  />
+                </label>
+
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isTransparent}
+                      onChange={(e) =>
+                        update({
+                          labelBgOpacity: e.target.checked ? 0 : DEFAULT_LABEL_BG_OPACITY,
+                        })
+                      }
+                      className="accent-teal-600"
+                    />
+                    <span>Transparent background</span>
+                  </label>
+                  <div
+                    className={`px-2 py-1 rounded-md flex items-center justify-center max-w-[120px] overflow-hidden ${
+                      onDarkMap
+                        ? 'bg-emerald-900/85'
+                        : 'bg-slate-200/80 dark:bg-slate-800/80'
+                    }`}
+                  >
+                    <span
+                      className={previewStyle.className}
+                      style={
+                        Object.fromEntries(
+                          previewStyle.styleAttr.split(';').map((entry) => {
+                            const [k, v] = entry.split(':');
+                            const reactKey = k.startsWith('--')
+                              ? k
+                              : k.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+                            return [reactKey, v];
+                          }),
+                        ) as CSSProperties
+                      }
+                    >
+                      Sample
+                    </span>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+        </div>
         <label className="flex items-center justify-between gap-2 cursor-pointer">
           <span>Hover tooltips</span>
           <input

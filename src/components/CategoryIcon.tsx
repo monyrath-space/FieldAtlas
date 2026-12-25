@@ -16,6 +16,7 @@ import {
   Star,
 } from 'lucide-react';
 import { CategoryIconKey } from '../types/atlas';
+import { PinLabelStyleOptions, resolvePinLabelStyle } from '../utils/pinLabelStyle';
 
 export const GENERAL_ICON_OPTIONS: { key: CategoryIconKey; label: string }[] = [
   { key: 'map-pin', label: 'Pin' },
@@ -163,13 +164,16 @@ export function createPinSvgMarkup(
   customIconDataUrl?: string,
   labelText?: string,
   sequenceBadge?: number,
+  labelStyle?: PinLabelStyleOptions,
 ): string {
   const safeColor = /^#[0-9A-Fa-f]{6}$/.test(color) ? color : '#0F766E';
   const clamped = Math.max(8, Math.min(56, Math.round(sizePx)));
   const safeOpacity = Math.max(0.2, Math.min(1, opacity));
-  const labelHtml = labelText
-    ? `<span class="fieldatlas-marker-label" style="position:absolute;top:${clamped + 1}px;left:50%;transform:translateX(-50%);">${labelText.replace(/[<>&"]/g, '')}</span>`
-    : '';
+  const resolvedLabel = labelText ? resolvePinLabelStyle(labelStyle) : null;
+  const labelHtml =
+    labelText && resolvedLabel
+      ? `<span class="${resolvedLabel.className}" style="position:absolute;top:${clamped + 1}px;left:50%;transform:translateX(-50%);${resolvedLabel.styleAttr}">${labelText.replace(/[<>&"]/g, '')}</span>`
+      : '';
   const sequenceHtml =
     typeof sequenceBadge === 'number' && Number.isFinite(sequenceBadge)
       ? `<span aria-hidden="true" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#FFFFFF;font-family:var(--font-mono);font-size:${Math.max(9, Math.round(clamped * 0.34))}px;font-weight:800;line-height:1;text-shadow:0 1px 2px rgba(15,23,42,0.55);pointer-events:none;">${Math.max(1, Math.round(sequenceBadge))}</span>`

@@ -73,6 +73,14 @@ export function loadAppearancePrefs(): AppearancePrefs {
           ? parsed.basemap
           : 'street',
       showLabels: Boolean(parsed.showLabels),
+      labelFontSize:
+        typeof parsed.labelFontSize === 'number' && Number.isFinite(parsed.labelFontSize)
+          ? Math.max(8, Math.min(24, Math.round(parsed.labelFontSize)))
+          : DEFAULT_APPEARANCE_PREFS.labelFontSize,
+      labelBgOpacity:
+        typeof parsed.labelBgOpacity === 'number' && Number.isFinite(parsed.labelBgOpacity)
+          ? Math.max(0, Math.min(1, parsed.labelBgOpacity))
+          : DEFAULT_APPEARANCE_PREFS.labelBgOpacity,
       showHoverTooltips: parsed.showHoverTooltips !== false,
       clusterEnabled: parsed.clusterEnabled !== false,
       iconScale:
